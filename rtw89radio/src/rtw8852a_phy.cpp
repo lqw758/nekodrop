@@ -6,6 +6,7 @@
 
 #include "rtw8852a_dma.h"
 #include "rtw8852a_early.h"
+#include "rtw8852a_txpwr.h"
 #include "rtw89_elm.h"
 #include "rtw89_fw.h"
 #include "rtw89_proxy.h"
@@ -352,6 +353,7 @@ struct Rtw8852aPhy::Impl {
   bool ppdu_status(bool enable, std::string& error);
   bool set_channel_2g20(std::uint8_t channel, std::string& error);
   bool configure_monitor_rx(bool enable, std::string& error);
+  bool txpwr_apply_2g20(std::uint8_t channel, std::string& error);
 };
 
 bool Rtw8852aPhy::Impl::rd32(std::uint32_t address, std::uint32_t& value,
@@ -1242,6 +1244,15 @@ bool Rtw8852aPhy::Impl::set_channel_2g20(std::uint8_t channel, std::string& erro
     return false;
   }
 
+  // Linux __rtw89_set_channel: chip->ops->set_channel -> chip->ops->set_txpwr
+  // -> rtw89_chip_set_channel_done (set_channel_help exit).  Apply the AX
+  // 2.4G/20MHz static-default TX power plan while the channel helper is still
+  // in its entered state; PPDU/ADC/TXPW continuous are restored below.
+  if (!txpwr_apply_2g20(channel, error)) {
+    error = "rtw8852a_set_txpwr: " + error;
+    return false;
+  }
+
   // ---- set_channel_help(enter=false) ----
   // Linux order: ppdu status restore -> ADC on -> DFS on -> TSSI/TXPW
   // continuous on -> BB reset release -> resume scheduler (no traffic here).
@@ -1341,6 +1352,99 @@ bool Rtw8852aPhy::Impl::configure_monitor_rx(bool enable, std::string& error) {
         << hw_fwd << std::dec;
     log(out.str());
   }
+  return true;
+}
+
+bool Rtw8852aPhy::Impl::txpwr_apply_2g20(std::uint8_t channel, std::string& error) {
+  // rtw89_chip_set_channel calls chip->ops->set_txpwr after rtw8852a_set_channel
+  // and before set_channel_help(exit).  For RTL8852A that op is
+  // rtw8852a_set_txpwr -> rtw89_phy_set_txpwr_{byrate,offset,limit,limit_ru}_ax.
+  // All four MAC txpower blocks are direct CMAC0 registers (get_txpwr_cr_ax,
+  // no cr_base), so they use mac_mask32/mac_rd32.
+  Rtw8852aTxpwrPlan plan;
+  std::string plan_error;
+  if (!rtw8852a_build_txpwr_plan_2g20(channel, plan, plan_error)) {
+    error = "AX TXPWR plan: " + plan_error;
+    return false;
+  }
+  // Capture the live pre-apply values: on a cold bring-up these tables are
+  // the prime evidence for whether BB/PHY init had left TX power at zero.
+  std::vector<std::uint32_t> before;
+  before.reserve(plan.writes.size());
+  for (const auto& w : plan.writes) {
+    std::uint32_t actual = 0;
+    const std::string what = std::string("TXPWR pre-apply read ") + w.name;
+    if (!mac_rd32(w.address, actual, error, what.c_str())) return false;
+    before.push_back(actual);
+  }
+  if (log) {
+    std::ostringstream pre;
+    pre << "rtw8852a: TXPWR pre-apply readback RATE_OFST_CTRL[D204]=" << hex32(before[11])
+        << " BY_RATE[D2C0..D2E8]=";
+    for (std::size_t i = 0; i < 11; ++i) { if (i) pre << ','; pre << hex32(before[i]); }
+    pre << " PWR_LMT[D2EC..D338]=";
+    for (std::size_t i = 12; i < 32; ++i) { if (i > 12) pre << ','; pre << hex32(before[i]); }
+    pre << " PWR_RU_LMT[D33C..D368]=";
+    for (std::size_t i = 32; i < 44; ++i) { if (i > 32) pre << ','; pre << hex32(before[i]); }
+    log(pre.str());
+  }
+  for (const auto& w : plan.writes) {
+    const std::string what = std::string("TXPWR ") + w.name;
+    if (!mac_mask32(w.address, w.mask, w.value, error, what.c_str())) return false;
+  }
+  std::vector<std::uint32_t> readbacks;
+  readbacks.reserve(plan.writes.size());
+  std::size_t mismatches = 0;
+  for (const auto& w : plan.writes) {
+    std::uint32_t actual = 0;
+    const std::string what = std::string("TXPWR readback ") + w.name;
+    if (!mac_rd32(w.address, actual, error, what.c_str())) return false;
+    readbacks.push_back(actual);
+    const std::uint32_t expected = w.mask == 0xffffffffu ? w.value : field(w.value, w.mask);
+    if ((actual & w.mask) != (expected & w.mask)) ++mismatches;
+  }
+  if (log) {
+    std::ostringstream plan_line;
+    plan_line << "rtw8852a: TXPWR plan channel=" << unsigned(channel)
+              << " bw=20MHz source=Linux-static-rtw89_8852a_dflt_parms(WW,RFE dflt) RF->MAC>>1 writes="
+              << plan.writes.size() << " OFDM6_byrate_MAC=" << plan.ofdm6_tx_agc
+              << " OFDM6_limit_MAC=" << plan.ofdm6_mac;
+    for (const auto& w : plan.writes) {
+      if (std::strstr(w.name, "ZERO") != nullptr) continue;
+      plan_line << ' ' << w.name << "[" << hex32(w.address) << "]=" << hex32(w.mask == 0xffffffffu ? w.value : (field(w.value, w.mask) & w.mask));
+    }
+    log(plan_line.str());
+    std::ostringstream rb_line;
+    rb_line << "rtw8852a: TXPWR apply/readback complete: writes=" << plan.writes.size()
+            << " mismatches=" << mismatches << " RATE_OFST_CTRL[D204]="
+            << hex32(readbacks[11]) << " BY_RATE[D2C0..D2E8]=";
+    for (std::size_t i = 0; i < 11; ++i) {
+      if (i) rb_line << ',';
+      rb_line << hex32(readbacks[i]);
+    }
+    rb_line << " PWR_LMT[D2EC..D338]=";
+    bool first = true;
+    for (std::size_t i = 12; i < 32; ++i) {
+      if (readbacks[i] == 0) continue;
+      if (!first) rb_line << ',';
+      first = false;
+      rb_line << '[' << hex32(plan.writes[i].address) << "]=" << hex32(readbacks[i]);
+    }
+    rb_line << " PWR_RU_LMT[D33C..D368]=";
+    first = true;
+    for (std::size_t i = 32; i < 44; ++i) {
+      if (readbacks[i] == 0) continue;
+      if (!first) rb_line << ',';
+      first = false;
+      rb_line << '[' << hex32(plan.writes[i].address) << "]=" << hex32(readbacks[i]);
+    }
+    log(rb_line.str());
+    if (mismatches != 0) {
+      log("rtw8852a: WARNING TXPWR readback differs from planned mask on " +
+          std::to_string(mismatches) + " register(s); continuing so air TX can be observed");
+    }
+  }
+  error.clear();
   return true;
 }
 
