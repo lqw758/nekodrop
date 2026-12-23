@@ -40,6 +40,8 @@ constexpr auto kUsage =
     "       rtw8852aprobe rx [--ch 6] [--width 20] [--sec 10] [--fw-dir DIR] [--log FILE]\n"
     "       rtw8852aprobe tx [--broadcast [--ssid NAME]] [--ch 6] [--width 20] [--count 1]\n"
     "                        [--rate 6] [--country CC] [--mac 02:..:..:..:..:..] [--fw-dir DIR] [--log FILE]\n"
+    "       rtw8852aprobe tx --qos-null --bssid <AP MAC> [--mac 02:..:..:..:..:..] [--ch 6]\n"
+    "                        [--width 20] [--count 1] [--rate 6] [--country CC] [--fw-dir DIR] [--log FILE]\n"
     "       rtw8852aprobe loopback [--allow-no-echo] [--ch 6] [--width 20] [--count 1] [--rate 6]\n"
     "                               [--country CC] [--mac 02:..:..:..:..:..] [--fw-dir DIR] [--log FILE]\n";
 
@@ -716,7 +718,8 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
                   std::uint8_t width, unsigned count, std::uint16_t rate_mbps,
                   const std::string& country,
                   const rtw89::ax::Rtw8852aMacAddress& self_mac, bool broadcast,
-                  const std::string& probe_ssid, bool allow_no_echo) {
+                  const std::string& probe_ssid, bool allow_no_echo,
+                  bool qos_null, const rtw89::ax::Rtw8852aMacAddress& target_bssid) {
     using namespace std::chrono_literals;
     Rtw89Proxy proxy;
     rtw89::ax::EarlyState state;
@@ -784,17 +787,25 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
                             failure = "RFK init: " + error;
                         } else if (!phy->set_channel(channel, width, error)) {
                             failure = "channel tune: " + error;
-                        } else if (!rtw89::ax::rtw8852a_rfk_channel(*phy, proxy, log, error)) {
+                        } else if (!rtw89::ax::rtw8852a_rfk_channel(*phy, proxy, log, error, state)) {
                             failure = "RFK channel: " + error;
                         } else if (!phy->configure_monitor_rx(true, error)) {
                             failure = "monitor RX configure: " + error;
                         } else {
                             const rtw89::ax::Rtw8852aMacAddress broadcast_mac{
                                 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+                            const bool ack_mode = !loopback && qos_null;
                             const bool probe_mode = !loopback && broadcast;
-                            const auto cam_bssid = loopback || !probe_mode
+                            const bool awdl_mode = !loopback && !probe_mode && !ack_mode;
+                            const auto cam_bssid = loopback || awdl_mode
                                                        ? rtw89::ax::kRtw8852aAwdlBssid
-                                                       : broadcast_mac;
+                                                       : (probe_mode ? broadcast_mac : target_bssid);
+                            // Match ND rtw8922a::set_mac_address: a non-AWDL
+                            // target (broadcast or directed AP BSSID) uses
+                            // net_type NO_LINK=0 with TMA/BSSID=target; only
+                            // loopback/AWDL uses AD_HOC=1.  We are not really
+                            // associated, so do not claim INFRA CAM state.
+                            const int cam_net_type = loopback || awdl_mode ? 1 : 0;
                             rtw89::ax::Rtw8852aTx tx(proxy, *dma, 8);
                             std::string tx_error;
                             bool tx_ok = true;
@@ -807,14 +818,16 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
                                 return std::string(text);
                             };
                             log(std::string("rtw8852a: TX radio mode=") +
-                                (loopback ? "loopback" : (probe_mode ? "broadcast-probe" : "awdl-action")) +
+                                (loopback ? "loopback" : (probe_mode ? "broadcast-probe" : (ack_mode ? "qos-null-unicast-ack" : "awdl-action"))) +
                                 " ch=" + std::to_string(channel) + " width=" +
                                 std::to_string(width) + "MHz rate=" +
                                 std::to_string(rate_mbps) +
                                 "Mbps count=" + std::to_string(count) +
                                 " source=" + log_mac(self_mac) + " country=" + country +
-                                " (country/regulatory and full TX-power tables not applied)");
-                            if (!tx.set_mac_address(self_mac, cam_bssid, tx_error, log)) {
+                                (ack_mode ? " target_bssid=" + log_mac(target_bssid) +
+                                            " ack_requested=1 no_ack=0 rts=0 cam_net_type=NO_LINK"
+                                          : " (country/regulatory TPC not applied; static WW TXPWR default)"));
+                            if (!tx.set_mac_address(self_mac, cam_bssid, tx_error, log, cam_net_type)) {
                                 failure = "TX CAM setup: " + tx_error;
                                 tx_ok = false;
                             } else if (loopback && !tx.set_mac_loopback(true, tx_error, log)) {
@@ -1003,12 +1016,15 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
                                     frames.reserve(count);
                                     for (unsigned i = 0; i < count; ++i) {
                                         const auto seq = static_cast<std::uint16_t>(i & 0x0fffu);
-                                        frames.push_back(probe_mode
-                                            ? rtw89::ax::rtw8852a_build_probe_request(self_mac, probe_ssid, seq)
-                                            : rtw89::ax::rtw8852a_build_awdl_action(self_mac, seq));
+                                        frames.push_back(ack_mode
+                                            ? rtw89::ax::rtw8852a_build_qos_null(target_bssid, self_mac, seq)
+                                            : (probe_mode
+                                                ? rtw89::ax::rtw8852a_build_probe_request(self_mac, probe_ssid, seq)
+                                                : rtw89::ax::rtw8852a_build_awdl_action(self_mac, seq)));
                                     }
                                     std::uint64_t rx_mgmt = 0, rx_probe_resp = 0, rx_probe_to_us = 0, rx_beacons = 0;
                                     std::uint64_t rx_data = 0, rx_control = 0, rx_crc = 0, rx_logged = 0;
+                                    std::uint64_t rx_ctrl_ack = 0, rx_ack_to_us = 0, rx_ack_logged = 0;
                                     auto poll_loop = [&]() -> bool {
                                         if (!tx.poll(io_error, log)) {
                                             failure = "TX poll: " + io_error;
@@ -1051,7 +1067,24 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
                                                         log(out.str());
                                                     }
                                                 } else if (summary.type == 1) ++rx_data;
-                                                else if (summary.type == 2) ++rx_control;
+                                                else if (summary.type == 2) {
+                                                    ++rx_control;
+                                                    // ACK control frame: subtype13, RA at bytes4..9.
+                                                    if (summary.subtype == 13 && frame.frame.size() >= 10) {
+                                                        ++rx_ctrl_ack;
+                                                        rtw89::ax::Rtw8852aMacAddress receiver{};
+                                                        std::memcpy(receiver.data(), frame.frame.data() + 4, 6);
+                                                        const bool to_us = receiver == self_mac;
+                                                        if (to_us) ++rx_ack_to_us;
+                                                        if (rx_ack_logged < 32) {
+                                                            ++rx_ack_logged;
+                                                            log("rtw8852a: TX window RX control ACK receiver=" +
+                                                                log_mac(receiver) + " to_us=" + (to_us ? "1" : "0") +
+                                                                " length=" + std::to_string(summary.length) +
+                                                                " crc_err=" + (summary.crc32_err ? "1" : "0"));
+                                                        }
+                                                    }
+                                                }
                                             }
                                         }
                                         return true;
@@ -1061,7 +1094,10 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
                                         bool sent = false;
                                         const auto deadline = std::chrono::steady_clock::now() + 2s;
                                         while (tx_ok && !sent) {
-                                            const auto result = tx.transmit(frame, rate_mbps, true, tx_error, log);
+                                            // QoS Null asks the AP for an ACK (no_ack=0).
+                                            // Broadcast/Probe/AWDL remain no-ACK as before.
+                                            const bool no_ack = !ack_mode;
+                                            const auto result = tx.transmit(frame, rate_mbps, no_ack, tx_error, log);
                                             if (result == rtw89::ax::Rtw8852aTx::Result::Submitted) {
                                                 ++submitted;
                                                 sent = true;
@@ -1087,7 +1123,8 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
                                         do {
                                             if (!poll_loop()) { tx_ok = false; break; }
                                             const auto st = tx.stats();
-                                            if (st.done + st.retry_limit >= submitted) break;
+                                            if (st.done + st.retry_limit + st.life_time + st.macid_drop +
+                                                st.bad_status >= submitted) break;
                                             std::this_thread::sleep_for(1ms);
                                         } while (std::chrono::steady_clock::now() < deadline);
                                     }
@@ -1100,18 +1137,26 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
                                         } while (std::chrono::steady_clock::now() < tail);
                                     }
                                     const auto st = tx.stats();
-                                    const bool completed = st.submitted == submitted &&
-                                        st.done + st.retry_limit == submitted &&
-                                        st.noack_ok == submitted && st.life_time == 0 &&
-                                        st.macid_drop == 0 && st.bad_status == 0 &&
+                                    const bool terminal_all = st.submitted == submitted &&
+                                        st.done + st.retry_limit + st.life_time + st.macid_drop + st.bad_status == submitted &&
+                                        st.life_time == 0 && st.macid_drop == 0 && st.bad_status == 0 &&
                                         st.unexpected == 0;
+                                    const bool completed_noack = terminal_all && st.noack_ok == submitted;
+                                    const bool completed_ack_reports = terminal_all && st.ack_requested == submitted &&
+                                        st.acked + st.ack_failed == submitted;
+                                    // completion_success in ACK mode means every ACK-requested frame was DONE/acked.
+                                    const bool completed = ack_mode
+                                        ? (completed_ack_reports && st.acked == submitted) : completed_noack;
+                                    const char* mode_name = ack_mode ? "qos-null-unicast-ack" :
+                                        (probe_mode ? "broadcast-probe" : "awdl-action");
                                     std::ostringstream sum;
-                                    sum << "rtw8852a: TX summary: mode="
-                                        << (probe_mode ? "broadcast-probe" : "awdl-action")
+                                    sum << "rtw8852a: TX summary: mode=" << mode_name
                                         << " target=" << count << " submitted=" << st.submitted
                                         << " ch8_submitted=" << st.ch8_submitted
                                         << " ach0_submitted=" << st.ach0_submitted << " done=" << st.done
                                         << " retry_limit=" << st.retry_limit << " noack_ok=" << st.noack_ok
+                                        << " ack_requested=" << st.ack_requested << " acked=" << st.acked
+                                        << " ack_failed=" << st.ack_failed
                                         << " life_time=" << st.life_time << " macid_drop=" << st.macid_drop
                                         << " bad_status=" << st.bad_status << " unexpected=" << st.unexpected
                                         << " polluted=" << st.polluted;
@@ -1122,17 +1167,47 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
                                         " beacon=" + std::to_string(rx_beacons) +
                                         " data=" + std::to_string(rx_data) +
                                         " control=" + std::to_string(rx_control) +
+                                        " control_ack=" + std::to_string(rx_ctrl_ack) +
+                                        " ack_to_us=" + std::to_string(rx_ack_to_us) +
                                         " crc_err=" + std::to_string(rx_crc) +
                                         " (RX responses are observational only; not required for TX success)");
-                                    log(std::string("rtw8852a: TX result: submitted=") +
-                                        std::to_string(st.submitted) + "/" + std::to_string(count) +
-                                        " completion_success=" + (completed ? "yes" : "no") +
-                                        " ack_requested=0 peer_ack_required=0");
-                                    if (tx_ok && completed) {
-                                        operation_ok = true;
-                                        log("rtw8852a: TX frames completed as no-ACK transmissions (broadcast/group; no peer ACK expected)");
-                                    } else if (tx_ok && !completed) {
-                                        failure = "TX did not complete every frame with successful no-ACK RPP (done+retry_limit)";
+                                    if (ack_mode) {
+                                        log("rtw8852a: TX result: submitted=" + std::to_string(st.submitted) +
+                                            "/" + std::to_string(count) +
+                                            " completion_success=" + (completed ? "yes" : "no") +
+                                            " ack_requested=1 peer_ack_required=1 acked=" +
+                                            std::to_string(st.acked) + "/" + std::to_string(count));
+                                        log("rtw8852a: ACK test evidence: acked=" + std::to_string(st.acked) +
+                                            " ack_failed=" + std::to_string(st.ack_failed) +
+                                            " retry_limit=" + std::to_string(st.retry_limit) +
+                                            " rx_control_ack=" + std::to_string(rx_ctrl_ack) +
+                                            " rx_ack_to_us=" + std::to_string(rx_ack_to_us) +
+                                            " (RPP DONE on ACK-requested unicast maps to Linux TX_STAT_ACK; RX ACK frames are corroboration only)");
+                                        if (tx_ok && completed_ack_reports && st.acked > 0) {
+                                            operation_ok = true;
+                                            log("rtw8852a: TX ACK test PASS: peer ACK confirmed by RPP for " +
+                                                std::to_string(st.acked) + "/" + std::to_string(count) +
+                                                " directed QoS Null frames" +
+                                                (st.acked == count ? "" : " (partial ACK confirmation)"));
+                                        } else if (tx_ok && completed_ack_reports) {
+                                            failure = "ACK test: no peer ACK confirmed (acked=0/" +
+                                                std::to_string(count) + ", ack_failed=" + std::to_string(st.ack_failed) +
+                                                ", retry_limit=" + std::to_string(st.retry_limit) +
+                                                ", life_time=" + std::to_string(st.life_time) + ")";
+                                        } else if (tx_ok) {
+                                            failure = "ACK test: TX did not complete successfully; see acked/ack_failed/retry_limit/life_time";
+                                        }
+                                    } else {
+                                        log(std::string("rtw8852a: TX result: submitted=") +
+                                            std::to_string(st.submitted) + "/" + std::to_string(count) +
+                                            " completion_success=" + (completed ? "yes" : "no") +
+                                            " ack_requested=0 peer_ack_required=0");
+                                        if (tx_ok && completed) {
+                                            operation_ok = true;
+                                            log("rtw8852a: TX frames completed as no-ACK transmissions (broadcast/group; no peer ACK expected)");
+                                        } else if (tx_ok && !completed) {
+                                            failure = "TX did not complete every frame with successful no-ACK RPP (done+retry_limit)";
+                                        }
                                     }
                                 }
                             }
@@ -1224,6 +1299,9 @@ int wmain(int argc, wchar_t** argv) {
     bool tx_mac_set = false;
     bool tx_ssid_set = false;
     bool tx_allow_no_echo = false;
+    bool tx_qos_null = false;
+    bool tx_bssid_set = false;
+    rtw89::ax::Rtw8852aMacAddress tx_bssid{};
     unsigned tx_count = 1;
     std::uint16_t tx_rate_mbps = 6;
     std::string tx_ssid;
@@ -1312,6 +1390,14 @@ int wmain(int argc, wchar_t** argv) {
         } else if (arg == L"--broadcast") {
             if (tx_broadcast || command == Command::Loopback) { std::fputs(kUsage, stderr); return 2; }
             tx_broadcast = true;
+        } else if (arg == L"--qos-null") {
+            if (tx_qos_null) { std::fputs(kUsage, stderr); return 2; }
+            tx_qos_null = true;
+        } else if (arg == L"--bssid") {
+            if (tx_bssid_set || ++i == argc || !parse_mac_wide(argv[i], tx_bssid)) {
+                std::fputs("rtw8852aprobe: --bssid expects aa:bb:cc:dd:ee:ff\n", stderr); return 2;
+            }
+            tx_bssid_set = true;
         } else if (arg == L"--count") {
             unsigned long parsed = 0;
             if (tx_count_set || ++i == argc || !parse_unsigned(argv[i], parsed) || parsed < 1 || parsed > 256) {
@@ -1373,6 +1459,9 @@ int wmain(int argc, wchar_t** argv) {
          command != Command::Loopback) ||
         (tx_broadcast && command != Command::Tx) ||
         (tx_allow_no_echo && command != Command::Loopback) ||
+        (tx_qos_null && command != Command::Tx) ||
+        (tx_bssid_set && (!tx_qos_null || command != Command::Tx)) ||
+        (tx_qos_null && (!tx_bssid_set || tx_broadcast || tx_ssid_set)) ||
         (tx_ssid_set && !tx_broadcast)) {
         std::fputs(kUsage, stderr);
         return 2;
@@ -1405,5 +1494,5 @@ int wmain(int argc, wchar_t** argv) {
     if (command == Command::Rx) return run_rx(fw_dir, log, rx_channel, rx_width, rx_seconds);
     return run_tx_family(fw_dir, log, command == Command::Loopback, rx_channel,
                          rx_width, tx_count, tx_rate_mbps, tx_country, tx_mac,
-                         tx_broadcast, tx_ssid, tx_allow_no_echo);
+                         tx_broadcast, tx_ssid, tx_allow_no_echo, tx_qos_null, tx_bssid);
 }

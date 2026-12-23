@@ -66,6 +66,11 @@ struct Rtw8852aLegacyRate {
 // 802.11 header seq_ctrl (12-bit sequence, fragment zero).
 [[nodiscard]] std::vector<std::uint8_t> rtw8852a_build_probe_request(
     const Rtw8852aMacAddress& source, std::string_view ssid, std::uint16_t seq);
+// Directed To-DS QoS Null Data (26B, FC=0x01c8, A1/A3=bssid, A2=source,
+// QoS control=TID0 normal ACK).  Unicast ACK probe sent on ACH0, no_ack=false.
+[[nodiscard]] std::vector<std::uint8_t> rtw8852a_build_qos_null(
+    const Rtw8852aMacAddress& bssid, const Rtw8852aMacAddress& source,
+    std::uint16_t seq);
 [[nodiscard]] std::vector<std::uint8_t> rtw8852a_build_awdl_action(
     const Rtw8852aMacAddress& source, std::uint16_t seq);
 [[nodiscard]] std::vector<std::uint8_t> rtw8852a_build_loopback_data(
@@ -78,6 +83,11 @@ struct Rtw8852aTxStats {
   std::uint64_t life_time = 0;
   std::uint64_t macid_drop = 0;
   std::uint64_t noack_ok = 0; // NO_ACK: DONE or RETRY_LIMIT counts transmitted
+  // ACK-requested (unicast) submissions.  Linux rtw89_pci_tx_status maps RPP
+  // status DONE to TX_STAT_ACK for these; any non-DONE RPP status proves no ACK.
+  std::uint64_t ack_requested = 0;
+  std::uint64_t acked = 0;      // ACK-requested RPP status=0(DONE) => peer ACKed
+  std::uint64_t ack_failed = 0; // ACK-requested RPP status!=DONE (retry/lifetime/drop)
   std::uint64_t bad_status = 0;
   std::uint64_t polluted = 0;
   std::uint64_t unexpected = 0;
@@ -96,9 +106,12 @@ class Rtw8852aTx {
   // Send AX addr_cam_v0 H2C update (cat MAC, class ADDR_CAM_UPDATE=6,
   // func=0).  This is a fire-and-forget H2C like Linux rtw89_fw_h2c_cam;
   // use the same firmware H2C sequence stream as Mac/Phy (default seq8).
+  // net_type: -1 infers AD_HOC for kRtw8852aAwdlBssid, NO_LINK otherwise;
+  // explicit values: 0 NO_LINK, 1 AD_HOC, 2 INFRA, 3 AP_MODE.
   bool set_mac_address(const Rtw8852aMacAddress& self, const Rtw8852aMacAddress& bssid,
                        std::string& error,
-                       const std::function<void(const std::string&)>& log = {});
+                       const std::function<void(const std::string&)>& log = {},
+                       int net_type = -1);
 
   // R_AX_MAC_LOOPBACK (0xCC20) bit0 B_AX_MACLBK_EN, direct CMAC0 register.
   bool set_mac_loopback(bool enable, std::string& error,

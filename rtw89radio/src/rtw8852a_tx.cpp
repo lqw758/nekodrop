@@ -129,20 +129,28 @@ bool rtw8852a_build_txwd_page(std::span<const std::uint8_t> frame,
     channel = 8;
     qsel = 0x12;
   } else if (type == 2) { // data: ACH0 BE_0 qsel0
-    if ((subtype & 8u) || (fc & 0x8000u)) {
-      error = "TXWD builder currently supports non-QoS, non-order data frames only";
+    if (fc & 0x8000u) {
+      error = "TXWD builder does not support ordered data frames";
+      return false;
+    }
+    const bool qos = (subtype & 8u) != 0;
+    if (qos && subtype != 12u) {
+      error = "TXWD builder supports only QoS Null (subtype12) among QoS data frames";
+      return false;
+    }
+    if (qos && frame.size() < 26) {
+      error = "QoS Null data frame shorter than 26-byte QoS header";
       return false;
     }
     channel = 0;
-    qsel = 0x00;
-    hdr_llc_half = 12; // 24-byte 802.11 data header, unit of 2 bytes
+    qsel = 0x00; // BE_0; QoS Null TID0 -> TID_INDICATE=0
+    hdr_llc_half = qos ? 13u : 12u; // 26/24-byte header, unit of 2 bytes
   } else {
     error = "TXWD builder supports management or data frames only";
     return false;
   }
-  const bool group = (frame[4] & 1u) != 0;
-  const bool rts_en = !group && !no_ack;
-
+  // Raw bring-up keeps RTS off even for directed ACK-requested frames: short
+  // QoS Null does not need RTS and this isolates the plain DATA->ACK path.
   Rtw8852aTxWdBody body{};
   // dword0: WP_OFFSET=0, WD_INFO_EN bit22, CHANNEL_DMA[19:16], HDR_LLC_LEN,
   // WD_PAGE bit7, raw-injection HW SSN/seq modes=0 so bytes22..23 stay ours.
@@ -168,9 +176,12 @@ bool rtw8852a_build_txwd_page(std::span<const std::uint8_t> frame,
                   (no_ack ? ((1u << 31) | (1u << 25)) : 0u);
   info.dword[2] = 0; // no encryption / sec cam
   info.dword[3] = 0; // SPE_RPT disabled
-  // info4: HW_RTS_EN bit31 follows Linux builder; actual RTS_EN bit27 only
-  // for non-group, ACK-requested frames.  SW_DEFINE sn=0.
-  info.dword[4] = (1u << 31) | (rts_en ? (1u << 27) : 0u);
+  // info4: keep HW_RTS_EN bit31 as Linux rtw89_build_txwd_info4 does for
+  // every frame, but leave RTS_EN bit27=0 (HW RTS not requested for this
+  // short unicast diagnostic).  SW_DEFINE sn=0.  For no_ack=false info1 has
+  // TXCNT_LMT_SEL=0/TXCNT_LMT=0 => hardware default retry policy, matching
+  // Linux unicast (only NO_ACK or explicit RATE_INJECT sets a tx-count cap).
+  info.dword[4] = (1u << 31);
   info.dword[5] = 0;
 
   std::memset(page_out, 0, 64);
@@ -241,7 +252,7 @@ std::vector<std::uint8_t> rtw8852a_build_probe_request(
   const Rtw8852aMacAddress bcast{0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
   const auto use_ssid = std::min<std::size_t>(ssid.size(), 32);
   std::vector<std::uint8_t> f;
-  f.reserve(24 + 2 + use_ssid + 10);
+  f.reserve(24 + 2 + use_ssid + 16);
   f.push_back(0x40); f.push_back(0x00); // Probe Request
   f.push_back(0); f.push_back(0);
   f.insert(f.end(), bcast.begin(), bcast.end());                   // A1 DA
@@ -254,7 +265,31 @@ std::vector<std::uint8_t> rtw8852a_build_probe_request(
   constexpr std::array<std::uint8_t, 8> rates{0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24};
   f.push_back(1); f.push_back(8); // Supported Rates
   f.insert(f.end(), rates.begin(), rates.end());
+  // Align the 2.4GHz ProbeReq with ND build_probe_request: 4 additional
+  // OFDM basic rates in Extended Supported Rates (id50), total MPDU +6 bytes.
+  constexpr std::array<std::uint8_t, 4> extended{0x30, 0x48, 0x60, 0x6c};
+  f.push_back(50); f.push_back(4);
+  f.insert(f.end(), extended.begin(), extended.end());
   return f;
+}
+
+std::vector<std::uint8_t> rtw8852a_build_qos_null(
+    const Rtw8852aMacAddress& bssid, const Rtw8852aMacAddress& source,
+    std::uint16_t seq) {
+  // Byte-for-byte the same layout as ND rtw89::build_qos_null: To-DS QoS Null
+  // Data, normal ACK policy, no body/LLC.  ND self-test verifies these bytes.
+  std::vector<std::uint8_t> frame(26, 0);
+  frame[0] = 0xc8; // QoS Null Data
+  frame[1] = 0x01; // To-DS, non-order; ACK policy normal (frame[25] bits6:5=0)
+  std::copy(bssid.begin(), bssid.end(), frame.begin() + 4);   // A1 RA/BSSID
+  std::copy(source.begin(), source.end(), frame.begin() + 10); // A2 TA/self
+  std::copy(bssid.begin(), bssid.end(), frame.begin() + 16);  // A3 DA/BSSID
+  const std::uint16_t sc = static_cast<std::uint16_t>(seq << 4);
+  frame[22] = static_cast<std::uint8_t>(sc);
+  frame[23] = static_cast<std::uint8_t>(sc >> 8);
+  // frame[24:26] QoS Control = 0: TID0, EOSP0, ACK policy bits6:5=00(normal),
+  // no A-MSDU.  With To-DS type data this is classified as QoS Null (no data).
+  return frame;
 }
 
 std::vector<std::uint8_t> rtw8852a_build_awdl_action(const Rtw8852aMacAddress& source,
@@ -373,14 +408,22 @@ Rtw8852aTx::~Rtw8852aTx() = default;
 
 bool Rtw8852aTx::set_mac_address(const Rtw8852aMacAddress& self,
                                  const Rtw8852aMacAddress& bssid, std::string& error,
-                                 const std::function<void(const std::string&)>& log) {
+                                 const std::function<void(const std::string&)>& log,
+                                 int net_type) {
   if (!impl_ || !impl_->dma.initialized()) {
     error = "set_mac_address requires initialized AX DMA/firmware";
     return false;
   }
-  const bool awdl = bssid == kRtw8852aAwdlBssid;
-  const std::uint8_t net_type = awdl ? 1u : 0u; // AD_HOC / NO_LINK
-  const auto payload = rtw8852a_build_addr_cam_v0(self, bssid, net_type);
+  if (net_type < -1 || net_type > 3) {
+    error = "set_mac_address net_type must be -1(auto),0(NO_LINK),1(AD_HOC),2(INFRA),3(AP_MODE)";
+    return false;
+  }
+  const std::uint8_t resolved_net_type = net_type < 0
+      ? (bssid == kRtw8852aAwdlBssid ? 1u : 0u)
+      : static_cast<std::uint8_t>(net_type);
+  static constexpr std::array<const char*, 4> kNetTypeNames{
+      "NO_LINK", "AD_HOC", "INFRA", "AP_MODE"};
+  const auto payload = rtw8852a_build_addr_cam_v0(self, bssid, resolved_net_type);
   const std::uint8_t seq = impl_->h2c_seq;
   const bool rec = (seq % 4u) == 0u; // AX forced RACK at seq%4==0
   const auto header = build_h2c_header(seq, rec, true, 1, 6, 0, payload.size());
@@ -391,8 +434,8 @@ bool Rtw8852aTx::set_mac_address(const Rtw8852aMacAddress& self,
     std::ostringstream out;
     out << "rtw8852a: set_mac_address self=" << format_mac(self) << " tma/bssid="
         << format_mac(bssid) << " addr_cam_idx=0 len=0x40 mac_id=0 net_type="
-        << unsigned(net_type) << " bssid_cam_idx=0 len=8 net_type="
-        << (awdl ? "AD_HOC" : "NO_LINK");
+        << unsigned(resolved_net_type) << " bssid_cam_idx=0 len=8 net_type="
+        << kNetTypeNames[resolved_net_type];
     log(out.str());
     out.str({}); out.clear();
     out << "rtw8852a: TX CAM H2C send cat=1 class=6 func=0 seq=" << unsigned(seq)
@@ -536,6 +579,7 @@ Rtw8852aTx::Result Rtw8852aTx::transmit(
   state.frame_len = static_cast<std::uint16_t>(frame.size());
   state.no_ack = no_ack;
   ++impl_->stat.submitted;
+  if (!no_ack) ++impl_->stat.ack_requested;
   if (channel == 8) ++impl_->stat.ch8_submitted; else ++impl_->stat.ach0_submitted;
   if (log) {
     std::ostringstream out;
@@ -602,17 +646,30 @@ bool Rtw8852aTx::poll(std::string& error,
     else if (rpp.tx_status == 2) ++impl_->stat.life_time;
     else if (rpp.tx_status == 3) ++impl_->stat.macid_drop;
     else ++impl_->stat.bad_status;
-    // Linux rtw89_pci_tx_status accepts both DONE and (for TX_CTL_NO_ACK)
-    // RETRY_LIMIT as a completed no-ACK transmission.
+    // Linux rtw89_pci_tx_status: DONE for an ACK-requested unicast frame sets
+    // TX_STAT_ACK (successful peer ACK); DONE or RETRY_LIMIT for a NO_ACK
+    // frame is accepted as a completed no-ACK transmission.  RETRY_LIMIT on
+    // an ACK-requested frame means the retry policy was exhausted (no ACK).
+    const bool ack_requested = !state->no_ack;
     if (state->no_ack && (rpp.tx_status == 0 || rpp.tx_status == 1)) ++impl_->stat.noack_ok;
+    if (ack_requested) {
+      if (rpp.tx_status == 0) ++impl_->stat.acked;
+      else ++impl_->stat.ack_failed;
+    }
     if (log) {
       std::ostringstream out;
       out << "rtw8852a: TX RPP seq=" << rpp.seq << " ch=" << (idx == 0 ? "ACH0" : "CH8")
           << " qsel=0x" << std::hex << unsigned(rpp.qsel) << std::dec << " macid="
           << unsigned(rpp.mac_id) << " status=" << unsigned(rpp.tx_status) << '('
           << status_name << ") polluted=" << (rpp.polluted ? 1 : 0) << " raw="
-          << hex32(rpp.raw) << " -> slot released"
-          << ((state->no_ack && rpp.tx_status == 1) ? " [no-ACK completion accepted]" : "");
+          << hex32(rpp.raw) << " -> slot released";
+      if (ack_requested) {
+        out << (rpp.tx_status == 0
+                    ? " [ACK requested: RPP DONE => peer ACK received]"
+                    : " [ACK requested: non-DONE => no ACK, ACK-requested TX failed]");
+      } else if (rpp.tx_status == 1) {
+        out << " [no-ACK completion accepted]";
+      }
       log(out.str());
     }
   }
