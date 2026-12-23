@@ -128,6 +128,11 @@ bool rtw8852a_build_txwd_page(std::span<const std::uint8_t> frame,
   if (type == 0) { // management: CH8 B0_MGMT qsel0x12
     channel = 8;
     qsel = 0x12;
+    // core.c:852-853 sets HDR_LLC_LEN = ieee80211_hdrlen(fc) >> 1 for every
+    // frame type.  A management header is 24 bytes -> 12 halfwords; leaving
+    // this at 0 made the MAC read the TXWD/LLC length wrong for Probe
+    // Requests and AWDL Action frames.
+    hdr_llc_half = 12u;
   } else if (type == 2) { // data: ACH0 BE_0 qsel0
     if (fc & 0x8000u) {
       error = "TXWD builder does not support ordered data frames";
