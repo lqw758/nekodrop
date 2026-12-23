@@ -73,13 +73,8 @@ inline constexpr uint32_t EF_FV_OFSET = 0x5EAu;
 inline constexpr uint8_t EF_CV_MASK = 0xF0u;
 inline constexpr uint8_t EF_CV_INV = 15u;
 
-// rtw8852a_chip_info, rtw8852a.c:2444-2452.
-inline constexpr uint32_t kSecCtrlEfuseSize = 4u;   // .sec_ctrl_efuse_size
-inline constexpr uint32_t kPhysicalEfuseSize = 1216u; // .physical_efuse_size
-inline constexpr uint32_t kLogicalEfuseSize = 1536u;  // .logical_efuse_size
-inline constexpr uint32_t kLimitEfuseSize = 1152u;    // .limit_efuse_size (informational)
-inline constexpr uint32_t kPhycapAddress = 0x580u;    // .phycap_addr
-inline constexpr uint32_t kPhycapSize = 128u;         // .phycap_size
+// (chip_info sizes -- physical 1216, logical 1536, phycap 0x580/128 -- are
+//  defined in rtw8852a_early.h as byte counts.)
 
 // ---------------------------------------------------------------------------
 // Power-sequence tables (rtw8852a.c:221-441) and their interpreter

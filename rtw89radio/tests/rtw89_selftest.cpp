@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: BSD-3-Clause OR GPL-2.0-only
 // Offline RTL8922AE / RTL8852AE firmware, DMA, monitor RX, and PHY table self-test.
 #include "../src/rtw8922a.h"
+#include "../src/rtw8852a_early.h"
 #include "../src/rtw89_awdl_ba.h"
 #include "../src/rtw89_elm.h"
 #include "../src/rtw89_fw.h"
@@ -1980,5 +1981,12 @@ int main(int argc, char **argv) {
   }
   if (rtw89::run_firmware_selftest(directory) != 0) return 1;
   if (run_rtw8852a_firmware_selftest(directory) != 0) return 1;
+  {
+    std::string ax_report;
+    const int ax_failures = rtw89::ax::rtw8852a_early_selftest(&ax_report);
+    std::cout << (ax_failures == 0 ? "rtw8852a early power/eFuse offline selftest: PASS (45 checks)\n"
+                                   : "rtw8852a early power/eFuse offline selftest: FAIL\n");
+    if (ax_failures != 0) { std::cout << ax_report; return 1; }
+  }
   return run_hardware_packing_selftest(directory);
 }

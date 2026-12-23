@@ -16,18 +16,21 @@ add_library(rtw89core STATIC
     src/rtw89_phy_stage.cpp
     src/rtw89_rfk.cpp
     src/rtw89_rx.cpp
+    src/rtw8852a_early.cpp
     src/rtw8922a.cpp)
 target_include_directories(rtw89core PUBLIC src)
 target_link_libraries(rtw89core PUBLIC radiocommon)
 
 add_executable(rtw89probe src/probe_main.cpp)
 target_link_libraries(rtw89probe PRIVATE rtw89core winmm)
+add_executable(rtw8852aprobe src/rtw8852aprobe.cpp)
+target_link_libraries(rtw8852aprobe PRIVATE rtw89core)
 add_executable(nekodrop-radio-rtw89 src/radio_rtw89_main.cpp)
 target_link_libraries(nekodrop-radio-rtw89 PRIVATE rtw89core winmm advapi32)
 add_executable(rtw89_selftest tests/rtw89_selftest.cpp)
 target_link_libraries(rtw89_selftest PRIVATE rtw89core)
 
-foreach(target rtw89core rtw89probe nekodrop-radio-rtw89 rtw89_selftest)
+foreach(target rtw89core rtw89probe rtw8852aprobe nekodrop-radio-rtw89 rtw89_selftest)
     target_compile_options(${target} PRIVATE /W4 /permissive- /utf-8)
 endforeach()
 
