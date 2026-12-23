@@ -1,4 +1,4 @@
-# Builds the Realtek RTL8922AE probe, radio daemon and offline self-test
+# Builds the Realtek RTL8922AE/RTL8852AE probe, radio daemon and offline self-test
 # into build\rtw89radio, then stages the firmware and its license.
 # Links statically against the MSVC runtime (/MT).
 $ErrorActionPreference = 'Stop'
@@ -9,10 +9,11 @@ $tools = Initialize-Toolchain
 $src = Join-Path $repo 'rtw89radio'
 $fwSource = Join-Path $repo 'third_party\linux-firmware-rtw8922a'
 $fwFiles = 'rtw8922a_fw.bin', 'rtw8922a_fw-1.bin', 'rtw8922a_fw-2.bin',
-           'rtw8922a_fw-3.bin', 'rtw8922a_fw-4.bin', 'LICENCE.rtlwifi_firmware.txt'
+           'rtw8922a_fw-3.bin', 'rtw8922a_fw-4.bin',
+           'rtw8852a_fw.bin', 'rtw8852a_fw-1.bin', 'LICENCE.rtlwifi_firmware.txt'
 foreach ($file in $fwFiles) {
   if (-not (Test-Path -LiteralPath (Join-Path $fwSource $file) -PathType Leaf)) {
-    throw "$file missing in $fwSource. Stage the pinned files listed in docs\RTL8922AE.md."
+    throw "$file missing in $fwSource. Run scripts\fetch-deps.ps1 -Rtw89Only to stage the pinned Realtek firmware."
   }
 }
 if (-not (Test-Path (Join-Path $src 'CMakeLists.txt'))) {
