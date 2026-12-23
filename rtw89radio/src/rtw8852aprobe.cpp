@@ -7,6 +7,7 @@
 // logging and failure-safe cleanup.
 #include "rtw89_proxy.h"
 #include "rtw8852a_early.h"
+#include "rtw8852a_coex.h"
 #include "rtw8852a_dma.h"
 #include "rtw8852a_mac.h"
 #include "rtw8852a_phy.h"
@@ -39,9 +40,9 @@ constexpr auto kUsage =
     "       rtw8852aprobe phy [--phy-stop-after reset|bb|txpwr|bbreset|rfa]\n"
     "       rtw8852aprobe rx [--ch 6] [--width 20] [--sec 10] [--fw-dir DIR] [--log FILE]\n"
     "       rtw8852aprobe tx [--broadcast [--ssid NAME]] [--ch 6] [--width 20] [--count 1]\n"
-    "                        [--rate 6] [--country CC] [--mac 02:..:..:..:..:..] [--fw-dir DIR] [--log FILE]\n"
+    "                        [--rate 6] [--country CC] [--mac 02:..:..:..:..:..] [--no-coex] [--fw-dir DIR] [--log FILE]\n"
     "       rtw8852aprobe tx --qos-null --bssid <AP MAC> [--mac 02:..:..:..:..:..] [--ch 6]\n"
-    "                        [--width 20] [--count 1] [--rate 6] [--country CC] [--fw-dir DIR] [--log FILE]\n"
+    "                        [--width 20] [--count 1] [--rate 6] [--country CC] [--no-coex] [--fw-dir DIR] [--log FILE]\n"
     "       rtw8852aprobe loopback [--allow-no-echo] [--ch 6] [--width 20] [--count 1] [--rate 6]\n"
     "                               [--country CC] [--mac 02:..:..:..:..:..] [--fw-dir DIR] [--log FILE]\n";
 
@@ -719,7 +720,8 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
                   const std::string& country,
                   const rtw89::ax::Rtw8852aMacAddress& self_mac, bool broadcast,
                   const std::string& probe_ssid, bool allow_no_echo,
-                  bool qos_null, const rtw89::ax::Rtw8852aMacAddress& target_bssid) {
+                  bool qos_null, const rtw89::ax::Rtw8852aMacAddress& target_bssid,
+                  bool enable_coex) {
     using namespace std::chrono_literals;
     Rtw89Proxy proxy;
     rtw89::ax::EarlyState state;
@@ -765,6 +767,12 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
                 } else if (!mac->send_default_tables(error, log)) {
                     failure = "MAC readiness default tables: " + error;
                 } else {
+                    if (enable_coex) {
+                        log("rtw8852a: COEX stage 1/3 btc_ntfy_poweron after MAC init, before PHY reset/BB/RF tables");
+                        rtw89::ax::rtw8852a_coex_poweron(proxy, log);
+                    } else {
+                        log("rtw8852a: COEX disabled by --no-coex (A/B experiment): skipping poweron notify / coex_init / pre-TX confirm");
+                    }
                     rtw89::FirmwareImage image;
                     std::string detail;
                     const auto selected = rtw89::select_firmware_for_cv(
@@ -778,20 +786,51 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
                     } else {
                         phy = std::make_unique<rtw89::ax::Rtw8852aPhy>(
                             proxy, *dma, state.cv, state.phycap_fields, 2, state.efuse.xtal_k);
+                        const rtw89::ax::Rtw8852aCoexRfWrite coex_rf_write =
+                            [&phy](std::uint8_t path, std::uint32_t address,
+                                   std::uint32_t mask, std::uint32_t data,
+                                   std::string& rf_error) {
+                                return phy->write_rf_register(path, address, mask, data, rf_error);
+                            };
                         log("rtw8852a: starting AX PHY initialization (RFE=" +
                             hex4(state.efuse.rfe_type) + " CV=" +
                             std::to_string(static_cast<unsigned>(state.cv)) + ")");
+                        bool channel_chain_ok = false;
                         if (!phy->init(image, state.efuse.rfe_type, error, log)) {
                             failure = "PHY init: " + error;
-                        } else if (!rtw89::ax::rtw8852a_rfk_init(*phy, proxy, log, error)) {
-                            failure = "RFK init: " + error;
-                        } else if (!phy->set_channel(channel, width, error)) {
-                            failure = "channel tune: " + error;
-                        } else if (!rtw89::ax::rtw8852a_rfk_channel(*phy, proxy, log, error, state)) {
-                            failure = "RFK channel: " + error;
-                        } else if (!phy->configure_monitor_rx(true, error)) {
-                            failure = "monitor RX configure: " + error;
                         } else {
+                            bool stage_ok = true;
+                            if (enable_coex) {
+                                log("rtw8852a: COEX stage 2/3 btc_ntfy_init(BTC_MODE_NORMAL) after PHY RF tables, before RFK init");
+                                if (!rtw89::ax::rtw8852a_coex_init(proxy, state.efuse.rfe_type,
+                                                                   coex_rf_write, error, log)) {
+                                    failure = "COEX init: " + error;
+                                    stage_ok = false;
+                                }
+                            }
+                            if (stage_ok && !rtw89::ax::rtw8852a_rfk_init(*phy, proxy, log, error))
+                                failure = "RFK init: " + error;
+                            else if (stage_ok && !phy->set_channel(channel, width, error))
+                                failure = "channel tune: " + error;
+                            else if (stage_ok &&
+                                     !rtw89::ax::rtw8852a_rfk_channel(*phy, proxy, log, error, state))
+                                failure = "RFK channel: " + error;
+                            else if (stage_ok && !phy->configure_monitor_rx(true, error))
+                                failure = "monitor RX configure: " + error;
+                            else if (stage_ok)
+                                channel_chain_ok = true;
+                        }
+                        if (channel_chain_ok) {
+                            if (enable_coex) {
+                                log("rtw8852a: COEX stage 3/3 pre-TX readback confirm after set_channel/RFK/monitor");
+                                rtw89::ax::rtw8852a_coex_log_status(proxy, "pre-TX confirm", log);
+                                const auto cs = rtw89::ax::rtw8852a_coex_read_status(proxy);
+                                if (!cs.pta_wl_tx_en || !cs.enbt || !cs.wl_tx_resp_hi || !cs.wl_beacon_hi) {
+                                    log("rtw8852a: WARNING COEX pre-TX invariant missing (PTA_WL_TX_EN/ENBT/WL_PRI)");
+                                }
+                            } else {
+                                log("rtw8852a: COEX pre-TX confirm skipped (--no-coex A/B)");
+                            }
                             const rtw89::ax::Rtw8852aMacAddress broadcast_mac{
                                 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
                             const bool ack_mode = !loopback && qos_null;
@@ -957,7 +996,7 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
                                         std::this_thread::sleep_for(1ms);
                                     }
                                     if (tx_ok) {
-                                        const auto deadline = std::chrono::steady_clock::now() + 3s;
+                                        const auto deadline = std::chrono::steady_clock::now() + 15s;
                                         do {
                                             if (!poll_loop()) { tx_ok = false; break; }
                                             const auto st = tx.stats();
@@ -1119,7 +1158,7 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
                                         if (!tx_ok) break;
                                     }
                                     if (tx_ok) {
-                                        const auto deadline = std::chrono::steady_clock::now() + 3s;
+                                        const auto deadline = std::chrono::steady_clock::now() + 15s;
                                         do {
                                             if (!poll_loop()) { tx_ok = false; break; }
                                             const auto st = tx.stats();
@@ -1300,6 +1339,7 @@ int wmain(int argc, wchar_t** argv) {
     bool tx_ssid_set = false;
     bool tx_allow_no_echo = false;
     bool tx_qos_null = false;
+    bool tx_no_coex = false;
     bool tx_bssid_set = false;
     rtw89::ax::Rtw8852aMacAddress tx_bssid{};
     unsigned tx_count = 1;
@@ -1393,6 +1433,9 @@ int wmain(int argc, wchar_t** argv) {
         } else if (arg == L"--qos-null") {
             if (tx_qos_null) { std::fputs(kUsage, stderr); return 2; }
             tx_qos_null = true;
+        } else if (arg == L"--no-coex") {
+            if (tx_no_coex) { std::fputs(kUsage, stderr); return 2; }
+            tx_no_coex = true;
         } else if (arg == L"--bssid") {
             if (tx_bssid_set || ++i == argc || !parse_mac_wide(argv[i], tx_bssid)) {
                 std::fputs("rtw8852aprobe: --bssid expects aa:bb:cc:dd:ee:ff\n", stderr); return 2;
@@ -1460,6 +1503,7 @@ int wmain(int argc, wchar_t** argv) {
         (tx_broadcast && command != Command::Tx) ||
         (tx_allow_no_echo && command != Command::Loopback) ||
         (tx_qos_null && command != Command::Tx) ||
+        (tx_no_coex && command != Command::Tx) ||
         (tx_bssid_set && (!tx_qos_null || command != Command::Tx)) ||
         (tx_qos_null && (!tx_bssid_set || tx_broadcast || tx_ssid_set)) ||
         (tx_ssid_set && !tx_broadcast)) {
@@ -1494,5 +1538,6 @@ int wmain(int argc, wchar_t** argv) {
     if (command == Command::Rx) return run_rx(fw_dir, log, rx_channel, rx_width, rx_seconds);
     return run_tx_family(fw_dir, log, command == Command::Loopback, rx_channel,
                          rx_width, tx_count, tx_rate_mbps, tx_country, tx_mac,
-                         tx_broadcast, tx_ssid, tx_allow_no_echo, tx_qos_null, tx_bssid);
+                         tx_broadcast, tx_ssid, tx_allow_no_echo, tx_qos_null, tx_bssid,
+                         !tx_no_coex);
 }

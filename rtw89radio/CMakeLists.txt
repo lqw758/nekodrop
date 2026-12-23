@@ -23,6 +23,7 @@ add_library(rtw89core STATIC
     src/rtw8852a_rx.cpp
     src/rtw8852a_tx.cpp
     src/rtw8852a_txpwr.cpp
+    src/rtw8852a_coex.cpp
     src/rtw8852a_rfk.cpp
     src/rtw8922a.cpp)
 target_include_directories(rtw89core PUBLIC src)
