@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// RTL8852AE (RTW89_CHIP_AX) PCIe/HAXI DMA and WCPU firmware download.
+//
+// The register sequences are derived from the Linux rtw89 snapshot recorded in
+// research/linux-8852a/linux/ (torvalds/linux commit
+// 204d9a62039b78714199e4e77b03d07618af1f3e).  This is the AX generation path,
+// not the RTL8922AE BE implementation in rtw8922a.cpp.
+#pragma once
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <string>
+
+class Rtw89Proxy;
+
+namespace rtw89::ax {
+
+// CH12 is the fixed FWDL/H2C channel on RTL8852AE (rtw8852a.c HFC table names
+// FWCMDQ; pci.c:1340-1380 kicks off that ring).  A 64-entry ring is enough for
+// the sequential, one-command-in-flight M2 downloader; Linux allocates 256.
+inline constexpr std::uint32_t kDmaRingSize = 64;
+// M2 receives only short C2H reports.  Keep one page per RX buffer; the full
+// Linux 11500-byte Wi-Fi RX buffer size belongs to the later RX milestone.
+inline constexpr std::uint32_t kRxBufferBytes = 4096;
+
+// Build the 24-byte generic TXWD body (txwd_body / txwd_info, not the BE v2
+// descriptor) used by RTL8852AE firmware commands.  Layout from txrx.h:69-115
+// and core.c:1558-1627,1601:
+//   dword0: CHANNEL_DMA[19:16]=12, FW_DL bit20 only for raw FWDL slices;
+//           WD_PAGE=0, WD_INFO_EN=0.
+//   dword2: TXPKT_SIZE[13:0] = payload bytes following this 24-byte header
+//           (includes the 8-byte H2C firmware header for an H2C packet).
+// The returned bytes are directly copied before the payload for DMA.
+[[nodiscard]] constexpr std::array<std::uint8_t, 24> build_fwcmd_txwd(
+    std::uint16_t packet_size, bool firmware_download) noexcept {
+  std::array<std::uint32_t, 6> words{};
+  words[0] = (12u << 16) | (firmware_download ? (1u << 20) : 0u);
+  words[2] = static_cast<std::uint32_t>(packet_size) & 0x3fffu;
+  std::array<std::uint8_t, 24> bytes{};
+  for (std::size_t i = 0; i < words.size(); ++i) {
+    bytes[i * 4 + 0] = static_cast<std::uint8_t>(words[i]);
+    bytes[i * 4 + 1] = static_cast<std::uint8_t>(words[i] >> 8);
+    bytes[i * 4 + 2] = static_cast<std::uint8_t>(words[i] >> 16);
+    bytes[i * 4 + 3] = static_cast<std::uint8_t>(words[i] >> 24);
+  }
+  return bytes;
+}
+
+class Rtw8852aDma {
+ public:
+  explicit Rtw8852aDma(Rtw89Proxy& proxy);
+  ~Rtw8852aDma();
+  Rtw8852aDma(const Rtw8852aDma&) = delete;
+  Rtw8852aDma& operator=(const Rtw8852aDma&) = delete;
+
+  // Arm the regproxy crash-stop sequence, bring up the AX DMA controller and
+  // DLE/HFC firmware queues, allocate <4 GiB buffers, and apply the AX PCIe
+  // pre-init sequence.  cv is the already-read RTL8852AE chip version.
+  bool init(std::uint8_t cv, std::string& error,
+            const std::function<void(const std::string&)>& log);
+
+  // Select rtw8852a_fw-1.bin (then rtw8852a_fw.bin), start WCPU in FWDL mode,
+  // send the 24-byte-TXWD H2C header and raw FWDL chunks, and wait for WCPU
+  // status 7 (RTW89_FWDL_WCPU_FW_INIT_RDY).  No BBMCU0 stage is used.
+  bool load_and_start(const std::filesystem::path& firmware_directory,
+                      std::string& error,
+                      const std::function<void(const std::string&)>& log);
+
+  // Stop the AX HAXI/DMA channels, verify they are idle, and disarm close ops.
+  // Safe to call after a partial init.  On failure the DMA pool and close ops
+  // are deliberately retained so a crashing process still stops the card.
+  bool stop(std::string& error,
+            const std::function<void(const std::string&)>& log);
+
+  // Read-only diagnostic snapshot for a failed firmware download.  Includes
+  // WCPU_FW_CTRL, platform/clock/DMAC/HCI enables, HAXI stop/busy/indices, and
+  // HALT/HCI-FC state.  Hex values are printed in a stable order.
+  [[nodiscard]] std::string describe_status() const;
+
+  [[nodiscard]] bool initialized() const noexcept { return initialized_; }
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+  bool initialized_ = false;
+};
+
+} // namespace rtw89::ax
