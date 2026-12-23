@@ -11,6 +11,7 @@
 #include "rtw8852a_mac.h"
 #include "rtw8852a_phy.h"
 #include "rtw8852a_rx.h"
+#include "rtw8852a_tx.h"
 #include "rtw89_fw.h"
 
 #include <chrono>
@@ -18,6 +19,8 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <cctype>
+#include <iomanip>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -33,7 +36,11 @@ constexpr auto kUsage =
     "usage: rtw8852aprobe <id|efuse|fw|mac|phy> [--log FILE]\n"
     "       rtw8852aprobe <fw|mac|phy> [--fw-dir DIR] [--log FILE]\n"
     "       rtw8852aprobe phy [--phy-stop-after reset|bb|txpwr|bbreset|rfa]\n"
-    "       rtw8852aprobe rx [--ch 6] [--width 20] [--sec 10] [--fw-dir DIR] [--log FILE]\n";
+    "       rtw8852aprobe rx [--ch 6] [--width 20] [--sec 10] [--fw-dir DIR] [--log FILE]\n"
+    "       rtw8852aprobe tx [--broadcast [--ssid NAME]] [--ch 6] [--width 20] [--count 1]\n"
+    "                        [--rate 6] [--country CC] [--mac 02:..:..:..:..:..] [--fw-dir DIR] [--log FILE]\n"
+    "       rtw8852aprobe loopback [--allow-no-echo] [--ch 6] [--width 20] [--count 1] [--rate 6]\n"
+    "                               [--country CC] [--mac 02:..:..:..:..:..] [--fw-dir DIR] [--log FILE]\n";
 
 std::string hex4(std::uint16_t value) {
     char text[5]{};
@@ -124,6 +131,48 @@ int run_efuse(const rtw89::ax::Logger& log) {
     }
     log("RESULT ok: reached efuse");
     return 0;
+}
+
+int hex_digit_wide(wchar_t c) {
+    if (c >= L'0' && c <= L'9') return static_cast<int>(c - L'0');
+    if (c >= L'a' && c <= L'f') return static_cast<int>(c - L'a') + 10;
+    if (c >= L'A' && c <= L'F') return static_cast<int>(c - L'A') + 10;
+    return -1;
+}
+
+bool parse_mac_wide(const wchar_t* text, rtw89::ax::Rtw8852aMacAddress& mac) {
+    const std::wstring_view view(text);
+    if (view.size() != 17) return false;
+    for (std::size_t i = 0; i < 6; ++i) {
+        const int hi = hex_digit_wide(view[i * 3]);
+        const int lo = hex_digit_wide(view[i * 3 + 1]);
+        if (hi < 0 || lo < 0) return false;
+        if (i != 5 && view[i * 3 + 2] != L':') return false;
+        mac[i] = static_cast<std::uint8_t>((hi << 4) | lo);
+    }
+    return true;
+}
+
+bool parse_country_wide(const wchar_t* text, std::string& country) {
+    const std::wstring_view view(text);
+    if (view.size() != 2) return false;
+    country.clear();
+    for (wchar_t c : view) {
+        if (c < 0x20 || c > 0x7e) return false;
+        country.push_back(static_cast<char>(std::toupper(static_cast<unsigned char>(c))));
+    }
+    return true;
+}
+
+bool parse_ascii_string_wide(const wchar_t* text, std::string& out, std::size_t max_len) {
+    const std::wstring_view view(text);
+    if (view.size() > max_len) return false;
+    out.clear();
+    for (wchar_t c : view) {
+        if (c < 0x20 || c > 0x7e) return false;
+        out.push_back(static_cast<char>(c));
+    }
+    return true;
 }
 
 const char* mgmt_subtype_name(unsigned subtype) {
@@ -661,10 +710,497 @@ int run_rx(const std::filesystem::path& firmware_directory, const rtw89::ax::Log
 }
 
 
+int run_tx_family(const std::filesystem::path& firmware_directory,
+                  const rtw89::ax::Logger& log, bool loopback, std::uint8_t channel,
+                  std::uint8_t width, unsigned count, std::uint16_t rate_mbps,
+                  const std::string& country,
+                  const rtw89::ax::Rtw8852aMacAddress& self_mac, bool broadcast,
+                  const std::string& probe_ssid, bool allow_no_echo) {
+    using namespace std::chrono_literals;
+    Rtw89Proxy proxy;
+    rtw89::ax::EarlyState state;
+    std::unique_ptr<rtw89::ax::Rtw8852aDma> dma;
+    std::unique_ptr<rtw89::ax::Rtw8852aMac> mac;
+    std::unique_ptr<rtw89::ax::Rtw8852aPhy> phy;
+    std::string error;
+    std::string failure;
+    bool operation_ok = false;
+    bool power_attempted = false;
+
+    if (!open_rtl8852ae(proxy, log, error)) {
+        log("rtw8852a: " + error);
+        proxy.close();
+        log("RESULT failed: " + error);
+        return 1;
+    }
+    if (!rtw89::ax::read_chip_ver(proxy, state, error, log)) {
+        failure = "chip version: " + error;
+    } else {
+        dma = std::make_unique<rtw89::ax::Rtw8852aDma>(proxy);
+        power_attempted = true;
+        if (!rtw89::ax::power_on(proxy, state, error, log)) {
+            failure = "power_on: " + error;
+        } else if (!rtw89::ax::read_efuse(proxy, state, error, log)) {
+            failure = "eFuse/phycap for TX: " + error;
+        } else {
+            log("rtw8852a: TX path: eFuse/phycap populated; power-cycling before DMA/firmware");
+            std::string cycle_error;
+            if (!rtw89::ax::power_off(proxy, state, cycle_error, log)) {
+                failure = "power cycle after eFuse: " + cycle_error;
+            } else if (!rtw89::ax::power_on(proxy, state, error, log)) {
+                failure = "power_on after eFuse: " + error;
+            } else if (!dma->init(state.cv, error, log)) {
+                failure = "DMA init: " + error;
+            } else if (!dma->load_and_start(firmware_directory, error, log)) {
+                failure = "firmware download/start: " + error;
+            } else {
+                mac = std::make_unique<rtw89::ax::Rtw8852aMac>(proxy, *dma, state.cv);
+                log("rtw8852a: starting AX MAC initialization after firmware ready");
+                if (!mac->init(error, log)) {
+                    failure = "MAC init: " + error;
+                } else if (!mac->send_default_tables(error, log)) {
+                    failure = "MAC readiness default tables: " + error;
+                } else {
+                    rtw89::FirmwareImage image;
+                    std::string detail;
+                    const auto selected = rtw89::select_firmware_for_cv(
+                        firmware_directory, state.cv, image, &detail,
+                        rtw89::FirmwareFamily::Rtw8852a);
+                    if (selected != rtw89::FirmwareError::None) {
+                        failure = "PHY firmware ELM select: " +
+                                  (detail.empty()
+                                       ? std::string(rtw89::firmware_error_string(selected))
+                                       : detail);
+                    } else {
+                        phy = std::make_unique<rtw89::ax::Rtw8852aPhy>(
+                            proxy, *dma, state.cv, state.phycap_fields, 2);
+                        log("rtw8852a: starting AX PHY initialization (RFE=" +
+                            hex4(state.efuse.rfe_type) + " CV=" +
+                            std::to_string(static_cast<unsigned>(state.cv)) + ")");
+                        if (!phy->init(image, state.efuse.rfe_type, error, log)) {
+                            failure = "PHY init: " + error;
+                        } else if (!phy->set_channel(channel, width, error)) {
+                            failure = "channel tune: " + error;
+                        } else if (!phy->configure_monitor_rx(true, error)) {
+                            failure = "monitor RX configure: " + error;
+                        } else {
+                            const rtw89::ax::Rtw8852aMacAddress broadcast_mac{
+                                0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+                            const bool probe_mode = !loopback && broadcast;
+                            const auto cam_bssid = loopback || !probe_mode
+                                                       ? rtw89::ax::kRtw8852aAwdlBssid
+                                                       : broadcast_mac;
+                            rtw89::ax::Rtw8852aTx tx(proxy, *dma, 8);
+                            std::string tx_error;
+                            bool tx_ok = true;
+                            bool loopback_enabled = false;
+                            auto log_mac = [&](const rtw89::ax::Rtw8852aMacAddress& m) {
+                                char text[18]{};
+                                std::snprintf(text, sizeof(text),
+                                              "%02x:%02x:%02x:%02x:%02x:%02x",
+                                              m[0], m[1], m[2], m[3], m[4], m[5]);
+                                return std::string(text);
+                            };
+                            log(std::string("rtw8852a: TX radio mode=") +
+                                (loopback ? "loopback" : (probe_mode ? "broadcast-probe" : "awdl-action")) +
+                                " ch=" + std::to_string(channel) + " width=" +
+                                std::to_string(width) + "MHz rate=" +
+                                std::to_string(rate_mbps) +
+                                "Mbps count=" + std::to_string(count) +
+                                " source=" + log_mac(self_mac) + " country=" + country +
+                                " (country/regulatory and full TX-power tables not applied)");
+                            if (!tx.set_mac_address(self_mac, cam_bssid, tx_error, log)) {
+                                failure = "TX CAM setup: " + tx_error;
+                                tx_ok = false;
+                            } else if (loopback && !tx.set_mac_loopback(true, tx_error, log)) {
+                                failure = "loopback enable: " + tx_error;
+                                tx_ok = false;
+                            } else {
+                                if (loopback) loopback_enabled = true;
+                                // Drop segments which arrived during CAM H2C ACK wait.
+                                dma->take_raw_rx_buffers();
+                                rtw89::ax::Rtw8852aRxParser parser;
+                                std::string io_error;
+                                if (loopback) {
+                                    struct Expected {
+                                        std::string name;
+                                        std::vector<std::uint8_t> bytes;
+                                        bool submitted = false;
+                                        std::uint64_t rx_matches = 0;
+                                    };
+                                    std::vector<Expected> expected;
+                                    expected.reserve(count * 2);
+                                    for (unsigned i = 0; i < count; ++i) {
+                                        const auto seq = static_cast<std::uint16_t>(i + 1);
+                                        expected.push_back({"CH8-AWDL-Action",
+                                            rtw89::ax::rtw8852a_build_awdl_action(self_mac, seq)});
+                                        expected.push_back({"ACH0-Data-broadcast",
+                                            rtw89::ax::rtw8852a_build_loopback_data(self_mac, seq)});
+                                    }
+                                    std::uint64_t rx_total = 0, rx_crc = 0, rx_match_crc = 0;
+                                    std::uint64_t rx_unmatched = 0, rx_unmatched_logged = 0;
+                                    auto process_rx = [&]() {
+                                        for (const auto& raw : dma->take_raw_rx_buffers()) {
+                                            if (!parser.feed(raw, io_error)) {
+                                                failure = "loopback RX parser: " + io_error;
+                                                return false;
+                                            }
+                                            for (const auto& frame : parser.take_frames()) {
+                                                ++rx_total;
+                                                const auto summary = rtw89::ax::summarize_rx_frame(frame);
+                                                if (summary.crc32_err) ++rx_crc;
+                                                bool matched = false;
+                                                for (auto& exp : expected) {
+                                                    if (!exp.submitted || exp.rx_matches != 0) continue;
+                                                    const bool exact = frame.frame == exp.bytes;
+                                                    const bool with_tail = frame.frame.size() >= exp.bytes.size() &&
+                                                        frame.frame.size() <= exp.bytes.size() + 4 &&
+                                                        std::equal(exp.bytes.begin(), exp.bytes.end(), frame.frame.begin());
+                                                    if (!exact && !with_tail) continue;
+                                                    ++exp.rx_matches;
+                                                    matched = true;
+                                                    if (summary.crc32_err) ++rx_match_crc;
+                                                    std::ostringstream out;
+                                                    out << "rtw8852a: Loopback RX matched " << exp.name
+                                                        << " tx_len=" << exp.bytes.size()
+                                                        << " rx_len=" << frame.frame.size()
+                                                        << " match=" << (exact ? "exact" : "prefix+trailing(FCS)")
+                                                        << " trailing_bytes=" << (frame.frame.size() - exp.bytes.size())
+                                                        << " crc_err=" << (summary.crc32_err ? 1 : 0)
+                                                        << " long_rxd=" << (summary.long_rxdesc ? 1 : 0);
+                                                    log(out.str());
+                                                    break;
+                                                }
+                                                if (!matched) {
+                                                    // The loopback window stays in monitor mode; ambient
+                                                    // beacons/responses also arrive.  Print a bounded
+                                                    // fingerprint so rx_frames_total>matched is explainable.
+                                                    ++rx_unmatched;
+                                                    if (rx_unmatched_logged < 16) {
+                                                        ++rx_unmatched_logged;
+                                                        std::ostringstream out;
+                                                        out << "rtw8852a: Loopback RX nonmatch #" << rx_unmatched_logged
+                                                            << " len=" << frame.frame.size()
+                                                            << " type=" << unsigned(summary.type)
+                                                            << " subtype=" << unsigned(summary.subtype)
+                                                            << " fc=0x" << std::hex << std::setw(4)
+                                                            << std::setfill('0') << summary.frame_control
+                                                            << std::dec << " crc_err=" << (summary.crc32_err ? 1 : 0)
+                                                            << " long_rxd=" << (summary.long_rxdesc ? 1 : 0);
+                                                        if (summary.type == 0) {
+                                                            out << " mgmt=" << mgmt_subtype_name(summary.subtype)
+                                                                << " bssid=" << (summary.bssid.empty() ? "--" : summary.bssid);
+                                                            if (summary.beacon || summary.probe_response) {
+                                                                out << " ssid=";
+                                                                if (!summary.ssid_present) out << "<absent>";
+                                                                else if (summary.ssid_hidden) out << "<hidden>";
+                                                                else out << '"' << summary.ssid << '"';
+                                                                out << " channel=" << summary.channel;
+                                                            }
+                                                        }
+                                                        out << " prefix=";
+                                                        const std::size_t shown = std::min<std::size_t>(frame.frame.size(), 48);
+                                                        for (std::size_t k = 0; k < shown; ++k) {
+                                                            char h[3]{};
+                                                            std::snprintf(h, sizeof(h), "%02x", frame.frame[k]);
+                                                            out << h;
+                                                        }
+                                                        if (frame.frame.size() > shown) out << "...";
+                                                        log(out.str());
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        return true;
+                                    };
+                                    auto poll_loop = [&]() -> bool {
+                                        if (!tx.poll(io_error, log)) {
+                                            failure = "loopback TX poll: " + io_error;
+                                            return false;
+                                        }
+                                        return process_rx();
+                                    };
+                                    std::size_t next = 0;
+                                    while (next < expected.size() && tx_ok) {
+                                        auto& exp = expected[next];
+                                        const auto result = tx.transmit(exp.bytes, rate_mbps, true, tx_error, log);
+                                        if (result == rtw89::ax::Rtw8852aTx::Result::Submitted) {
+                                            exp.submitted = true;
+                                            ++next;
+                                            if (!poll_loop()) tx_ok = false;
+                                            continue;
+                                        }
+                                        if (result == rtw89::ax::Rtw8852aTx::Result::Failed) {
+                                            failure = "loopback TX submit: " + tx_error;
+                                            tx_ok = false;
+                                            break;
+                                        }
+                                        if (!poll_loop()) { tx_ok = false; break; }
+                                        std::this_thread::sleep_for(1ms);
+                                    }
+                                    if (tx_ok) {
+                                        const auto deadline = std::chrono::steady_clock::now() + 3s;
+                                        do {
+                                            if (!poll_loop()) { tx_ok = false; break; }
+                                            const auto st = tx.stats();
+                                            bool all_rx = true;
+                                            for (const auto& exp : expected)
+                                                if (!exp.submitted || exp.rx_matches == 0) all_rx = false;
+                                            if (all_rx && st.done + st.retry_limit >= expected.size()) break;
+                                            std::this_thread::sleep_for(1ms);
+                                        } while (std::chrono::steady_clock::now() < deadline);
+                                    }
+                                    const auto st = tx.stats();
+                                    const std::uint64_t target = expected.size();
+                                    std::uint64_t matched_action = 0, matched_data = 0;
+                                    for (const auto& exp : expected) {
+                                        if (exp.rx_matches != 0) {
+                                            if (exp.name.find("Action") != std::string::npos) ++matched_action;
+                                            else ++matched_data;
+                                        }
+                                    }
+                                    const bool rpp_ok = st.submitted == target &&
+                                        st.done + st.retry_limit == target && st.noack_ok == target &&
+                                        st.life_time == 0 && st.macid_drop == 0 && st.bad_status == 0 &&
+                                        st.unexpected == 0;
+                                    const bool rx_ok = matched_action == count && matched_data == count &&
+                                                       rx_match_crc == 0;
+                                    std::ostringstream sum;
+                                    sum << "rtw8852a: Loopback summary: target=" << target
+                                        << " submitted=" << st.submitted << " ch8_submitted=" << st.ch8_submitted
+                                        << " ach0_submitted=" << st.ach0_submitted << " done=" << st.done
+                                        << " retry_limit=" << st.retry_limit << " noack_ok=" << st.noack_ok
+                                        << " life_time=" << st.life_time << " macid_drop=" << st.macid_drop
+                                        << " bad_status=" << st.bad_status << " unexpected=" << st.unexpected
+                                        << " polluted=" << st.polluted << " rx_action_matched=" << matched_action
+                                        << "/" << count << " rx_data_matched=" << matched_data << "/" << count
+                                        << " rx_frames_total=" << rx_total << " rx_unmatched=" << rx_unmatched
+                                        << " rx_crc_err=" << rx_crc << " rx_match_crc_err=" << rx_match_crc
+                                        << " parser_malformed=" << parser.stats().malformed;
+                                    log(sum.str());
+                                    const bool accept_no_echo = allow_no_echo && tx_ok && rpp_ok && !rx_ok;
+                                    log(std::string("rtw8852a: Loopback result: rpp_completion=") +
+                                        (rpp_ok ? "yes" : "no") + " rx_echo=" + (rx_ok ? "yes" : "no") +
+                                        (accept_no_echo ? " [rx echo not required by --allow-no-echo]" : ""));
+                                    if (tx_ok && !rpp_ok)
+                                        failure = "loopback TX did not complete all CH8/ACH0 frames with successful no-ACK RPP";
+                                    if (tx_ok && !rx_ok && !allow_no_echo)
+                                        failure = "loopback RX echo missing or not byte-clean for some transmitted frames";
+                                    if (tx_ok && rpp_ok && rx_ok) {
+                                        operation_ok = true;
+                                        log("rtw8852a: Loopback verified both CH8 management Action and ACH0 data broadcast");
+                                    } else if (accept_no_echo) {
+                                        operation_ok = true;
+                                        log("rtw8852a: Loopback TX RPP completion accepted with rx_echo=no (--allow-no-echo); inspect Loopback RX nonmatch fingerprints");
+                                    }
+                                } else {
+                                    std::vector<std::vector<std::uint8_t>> frames;
+                                    frames.reserve(count);
+                                    for (unsigned i = 0; i < count; ++i) {
+                                        const auto seq = static_cast<std::uint16_t>(i & 0x0fffu);
+                                        frames.push_back(probe_mode
+                                            ? rtw89::ax::rtw8852a_build_probe_request(self_mac, probe_ssid, seq)
+                                            : rtw89::ax::rtw8852a_build_awdl_action(self_mac, seq));
+                                    }
+                                    std::uint64_t rx_mgmt = 0, rx_probe_resp = 0, rx_probe_to_us = 0, rx_beacons = 0;
+                                    std::uint64_t rx_data = 0, rx_control = 0, rx_crc = 0, rx_logged = 0;
+                                    auto poll_loop = [&]() -> bool {
+                                        if (!tx.poll(io_error, log)) {
+                                            failure = "TX poll: " + io_error;
+                                            return false;
+                                        }
+                                        for (const auto& raw : dma->take_raw_rx_buffers()) {
+                                            if (!parser.feed(raw, io_error)) {
+                                                failure = "TX RX parser: " + io_error;
+                                                return false;
+                                            }
+                                            for (const auto& frame : parser.take_frames()) {
+                                                const auto summary = rtw89::ax::summarize_rx_frame(frame);
+                                                if (summary.crc32_err) ++rx_crc;
+                                                if (summary.type == 0) {
+                                                    ++rx_mgmt;
+                                                    if (summary.probe_response) ++rx_probe_resp;
+                                                    if (summary.beacon) ++rx_beacons;
+                                                    if (summary.probe_response && rx_logged < 32) {
+                                                        ++rx_logged;
+                                                        rtw89::ax::Rtw8852aMacAddress receiver{}, source{};
+                                                        if (frame.frame.size() >= 16) {
+                                                            std::memcpy(receiver.data(), frame.frame.data() + 4, 6);
+                                                            std::memcpy(source.data(), frame.frame.data() + 10, 6);
+                                                        }
+                                                        const bool to_us = frame.frame.size() >= 10 &&
+                                                            std::memcmp(frame.frame.data() + 4, self_mac.data(), 6) == 0;
+                                                        if (to_us) ++rx_probe_to_us;
+                                                        std::ostringstream out;
+                                                        out << "rtw8852a: TX window RX probe-response bssid="
+                                                            << (summary.bssid.empty() ? "--" : summary.bssid)
+                                                            << " receiver=" << log_mac(receiver)
+                                                            << " source=" << log_mac(source)
+                                                            << " to_us=" << (to_us ? 1 : 0)
+                                                            << " length=" << summary.length << " ssid=";
+                                                        if (!summary.ssid_present) out << "<absent>";
+                                                        else if (summary.ssid_hidden) out << "<hidden>";
+                                                        else out << '\"' << summary.ssid << '\"';
+                                                        out << " channel=" << summary.channel
+                                                            << " crc_err=" << (summary.crc32_err ? 1 : 0);
+                                                        log(out.str());
+                                                    }
+                                                } else if (summary.type == 1) ++rx_data;
+                                                else if (summary.type == 2) ++rx_control;
+                                            }
+                                        }
+                                        return true;
+                                    };
+                                    std::uint64_t submitted = 0;
+                                    for (const auto& frame : frames) {
+                                        bool sent = false;
+                                        const auto deadline = std::chrono::steady_clock::now() + 2s;
+                                        while (tx_ok && !sent) {
+                                            const auto result = tx.transmit(frame, rate_mbps, true, tx_error, log);
+                                            if (result == rtw89::ax::Rtw8852aTx::Result::Submitted) {
+                                                ++submitted;
+                                                sent = true;
+                                                if (!poll_loop()) tx_ok = false;
+                                            } else if (result == rtw89::ax::Rtw8852aTx::Result::Busy) {
+                                                if (!poll_loop()) { tx_ok = false; break; }
+                                                if (std::chrono::steady_clock::now() >= deadline) {
+                                                    failure = "TX ring busy timeout waiting for RPP";
+                                                    tx_ok = false;
+                                                    break;
+                                                }
+                                                std::this_thread::sleep_for(1ms);
+                                            } else {
+                                                failure = "TX submit: " + tx_error;
+                                                tx_ok = false;
+                                                break;
+                                            }
+                                        }
+                                        if (!tx_ok) break;
+                                    }
+                                    if (tx_ok) {
+                                        const auto deadline = std::chrono::steady_clock::now() + 3s;
+                                        do {
+                                            if (!poll_loop()) { tx_ok = false; break; }
+                                            const auto st = tx.stats();
+                                            if (st.done + st.retry_limit >= submitted) break;
+                                            std::this_thread::sleep_for(1ms);
+                                        } while (std::chrono::steady_clock::now() < deadline);
+                                    }
+                                    // Give monitor a short extra window for responses/Beacons.
+                                    if (tx_ok) {
+                                        const auto tail = std::chrono::steady_clock::now() + 500ms;
+                                        do {
+                                            if (!poll_loop()) { tx_ok = false; break; }
+                                            std::this_thread::sleep_for(2ms);
+                                        } while (std::chrono::steady_clock::now() < tail);
+                                    }
+                                    const auto st = tx.stats();
+                                    const bool completed = st.submitted == submitted &&
+                                        st.done + st.retry_limit == submitted &&
+                                        st.noack_ok == submitted && st.life_time == 0 &&
+                                        st.macid_drop == 0 && st.bad_status == 0 &&
+                                        st.unexpected == 0;
+                                    std::ostringstream sum;
+                                    sum << "rtw8852a: TX summary: mode="
+                                        << (probe_mode ? "broadcast-probe" : "awdl-action")
+                                        << " target=" << count << " submitted=" << st.submitted
+                                        << " ch8_submitted=" << st.ch8_submitted
+                                        << " ach0_submitted=" << st.ach0_submitted << " done=" << st.done
+                                        << " retry_limit=" << st.retry_limit << " noack_ok=" << st.noack_ok
+                                        << " life_time=" << st.life_time << " macid_drop=" << st.macid_drop
+                                        << " bad_status=" << st.bad_status << " unexpected=" << st.unexpected
+                                        << " polluted=" << st.polluted;
+                                    log(sum.str());
+                                    log("rtw8852a: TX window RX: management=" + std::to_string(rx_mgmt) +
+                                        " probe_response=" + std::to_string(rx_probe_resp) +
+                                        " probe_resp_to_us=" + std::to_string(rx_probe_to_us) +
+                                        " beacon=" + std::to_string(rx_beacons) +
+                                        " data=" + std::to_string(rx_data) +
+                                        " control=" + std::to_string(rx_control) +
+                                        " crc_err=" + std::to_string(rx_crc) +
+                                        " (RX responses are observational only; not required for TX success)");
+                                    log(std::string("rtw8852a: TX result: submitted=") +
+                                        std::to_string(st.submitted) + "/" + std::to_string(count) +
+                                        " completion_success=" + (completed ? "yes" : "no") +
+                                        " ack_requested=0 peer_ack_required=0");
+                                    if (tx_ok && completed) {
+                                        operation_ok = true;
+                                        log("rtw8852a: TX frames completed as no-ACK transmissions (broadcast/group; no peer ACK expected)");
+                                    } else if (tx_ok && !completed) {
+                                        failure = "TX did not complete every frame with successful no-ACK RPP (done+retry_limit)";
+                                    }
+                                }
+                            }
+                            if (loopback_enabled) {
+                                std::string off_error;
+                                if (!tx.set_mac_loopback(false, off_error, log)) {
+                                    if (failure.empty()) failure = "loopback disable: " + off_error;
+                                    operation_ok = false;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+
+    if (!operation_ok) {
+        // Print the real error before any diagnostic dump.  stdout/log are
+        // flushed per line by the logger, so a later snapshot or cleanup
+        // fault can never hide why the TX path failed.
+        log("rtw8852a: tx path failed before cleanup: " +
+            (failure.empty() ? std::string("unknown TX error") : failure));
+        if (dma) {
+            log("rtw8852a: tx path failed; capturing DMA/HAXI register snapshot before cleanup");
+            log(dma->describe_status());
+        }
+        if (mac) {
+            log("rtw8852a: tx path failed; capturing AX MAC register snapshot before cleanup");
+            log(mac->describe_status());
+        }
+        if (phy) {
+            log("rtw8852a: tx path failed; capturing AX PHY register snapshot before cleanup");
+            log(phy->describe_status());
+        }
+    }
+
+    if (dma) {
+        std::string dma_error;
+        if (!dma->stop(dma_error, log)) {
+            log("rtw8852a: DMA stop failed: " + dma_error);
+            if (operation_ok) failure.clear();
+            append_failure(failure, "DMA stop: " + dma_error);
+            operation_ok = false;
+        }
+    }
+    if (power_attempted) {
+        std::string power_error;
+        if (!rtw89::ax::power_off(proxy, state, power_error, log)) {
+            log("rtw8852a: power_off failed: " + power_error);
+            if (operation_ok) failure.clear();
+            append_failure(failure, "power_off: " + power_error);
+            operation_ok = false;
+        } else {
+            log("rtw8852a: power_off complete");
+        }
+    }
+    proxy.close();
+
+    if (!operation_ok) {
+        if (failure.empty()) failure = "unknown AX TX probe failure";
+        log("RESULT failed: " + failure);
+        return 1;
+    }
+    log("RESULT ok: reached " + std::string(loopback ? "loopback" : "tx"));
+    return 0;
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    enum class Command { None, Id, Efuse, Fw, Mac, Phy, Rx };
+    enum class Command { None, Id, Efuse, Fw, Mac, Phy, Rx, Tx, Loopback };
     Command command = Command::None;
     bool log_set = false;
     bool fw_dir_set = false;
@@ -676,6 +1212,18 @@ int wmain(int argc, wchar_t** argv) {
     std::uint8_t rx_channel = 6;
     std::uint8_t rx_width = 20;
     unsigned rx_seconds = 10;
+    bool tx_broadcast = false;
+    bool tx_count_set = false;
+    bool tx_rate_set = false;
+    bool tx_country_set = false;
+    bool tx_mac_set = false;
+    bool tx_ssid_set = false;
+    bool tx_allow_no_echo = false;
+    unsigned tx_count = 1;
+    std::uint16_t tx_rate_mbps = 6;
+    std::string tx_ssid;
+    std::string tx_country = "CN";
+    rtw89::ax::Rtw8852aMacAddress tx_mac = rtw89::ax::kRtw8852aDefaultMac;
     std::filesystem::path log_path;
     std::filesystem::path fw_dir = L"third_party/linux-firmware-rtw8922a";
     rtw89::ax::PhyStopAfter phy_stop_after = rtw89::ax::PhyStopAfter::None;
@@ -753,6 +1301,38 @@ int wmain(int argc, wchar_t** argv) {
             rx_seconds = static_cast<unsigned>(parsed);
             rx_option_set = true;
             rx_sec_set = true;
+        } else if (arg == L"--allow-no-echo") {
+            if (tx_allow_no_echo) { std::fputs(kUsage, stderr); return 2; }
+            tx_allow_no_echo = true;
+        } else if (arg == L"--broadcast") {
+            if (tx_broadcast || command == Command::Loopback) { std::fputs(kUsage, stderr); return 2; }
+            tx_broadcast = true;
+        } else if (arg == L"--count") {
+            unsigned long parsed = 0;
+            if (tx_count_set || ++i == argc || !parse_unsigned(argv[i], parsed) || parsed < 1 || parsed > 256) {
+                std::fputs("rtw8852aprobe: --count must be 1..256\n", stderr); return 2;
+            }
+            tx_count = static_cast<unsigned>(parsed); tx_count_set = true;
+        } else if (arg == L"--rate") {
+            unsigned long parsed = 0; rtw89::ax::Rtw8852aLegacyRate rate;
+            if (tx_rate_set || ++i == argc || !parse_unsigned(argv[i], parsed) || parsed > 65535 ||
+                !rtw89::ax::rtw8852a_legacy_rate(static_cast<std::uint16_t>(parsed), rate)) {
+                std::fputs("rtw8852aprobe: --rate must be a legacy Mbps value 1,2,5(5.5),11,6,9,12,18,24,36,48,54\n", stderr); return 2;
+            }
+            tx_rate_mbps = static_cast<std::uint16_t>(parsed); tx_rate_set = true;
+        } else if (arg == L"--country") {
+            if (tx_country_set || ++i == argc || !parse_country_wide(argv[i], tx_country)) { std::fputs(kUsage, stderr); return 2; }
+            tx_country_set = true;
+        } else if (arg == L"--mac") {
+            if (tx_mac_set || ++i == argc || !parse_mac_wide(argv[i], tx_mac)) {
+                std::fputs("rtw8852aprobe: --mac expects aa:bb:cc:dd:ee:ff\n", stderr); return 2;
+            }
+            tx_mac_set = true;
+        } else if (arg == L"--ssid") {
+            if (tx_ssid_set || ++i == argc || !parse_ascii_string_wide(argv[i], tx_ssid, 32)) {
+                std::fputs("rtw8852aprobe: --ssid must be 0..32 printable ASCII bytes\n", stderr); return 2;
+            }
+            tx_ssid_set = true;
         } else if (arg == L"id" && command == Command::None) {
             command = Command::Id;
         } else if (arg == L"efuse" && command == Command::None) {
@@ -765,6 +1345,10 @@ int wmain(int argc, wchar_t** argv) {
             command = Command::Phy;
         } else if (arg == L"rx" && command == Command::None) {
             command = Command::Rx;
+        } else if (arg == L"tx" && command == Command::None) {
+            command = Command::Tx;
+        } else if (arg == L"loopback" && command == Command::None) {
+            command = Command::Loopback;
         } else {
             std::fputs(kUsage, stderr);
             return 2;
@@ -772,9 +1356,19 @@ int wmain(int argc, wchar_t** argv) {
     }
     if (command == Command::None ||
         (fw_dir_set && command != Command::Fw && command != Command::Mac &&
-         command != Command::Phy && command != Command::Rx) ||
+         command != Command::Phy && command != Command::Rx && command != Command::Tx &&
+         command != Command::Loopback) ||
         (phy_stop_after_set && command != Command::Phy) ||
-        (rx_option_set && command != Command::Rx)) {
+        (rx_option_set && command != Command::Rx && command != Command::Tx &&
+         command != Command::Loopback) ||
+        (rx_sec_set && command != Command::Rx) ||
+        ((tx_count_set || tx_rate_set || tx_country_set) &&
+         command != Command::Tx && command != Command::Loopback) ||
+        ((tx_mac_set || tx_ssid_set) && command != Command::Tx &&
+         command != Command::Loopback) ||
+        (tx_broadcast && command != Command::Tx) ||
+        (tx_allow_no_echo && command != Command::Loopback) ||
+        (tx_ssid_set && !tx_broadcast)) {
         std::fputs(kUsage, stderr);
         return 2;
     }
@@ -803,5 +1397,8 @@ int wmain(int argc, wchar_t** argv) {
     if (command == Command::Fw) return run_fw(fw_dir, log);
     if (command == Command::Mac) return run_mac(fw_dir, log);
     if (command == Command::Phy) return run_phy(fw_dir, log, phy_stop_after);
-    return run_rx(fw_dir, log, rx_channel, rx_width, rx_seconds);
+    if (command == Command::Rx) return run_rx(fw_dir, log, rx_channel, rx_width, rx_seconds);
+    return run_tx_family(fw_dir, log, command == Command::Loopback, rx_channel,
+                         rx_width, tx_count, tx_rate_mbps, tx_country, tx_mac,
+                         tx_broadcast, tx_ssid, tx_allow_no_echo);
 }

@@ -147,6 +147,18 @@ constexpr std::uint32_t kRaxCh12TxbdDesaL = 0x1160;
 constexpr std::uint32_t kRaxCh12BdramCtrl = 0x1228;
 constexpr std::uint32_t kTxbdHwIdxMask = 0x0fffu << 16; // pci.h:558
 constexpr std::uint32_t kBdramCh12 = 60u | (4u << 8) | (1u << 16); // pci.c:1715-1727 dual table
+// Data-plane AX TX rings (pci.h:539-655, pci.c:1714-1728 dual BDRAM table).
+// ACH0: start_idx=0,max=5,min=2; CH8 management: start=40,max=5,min=1.
+constexpr std::uint32_t kRaxAch0TxbdNum = 0x1024;
+constexpr std::uint32_t kRaxCh8TxbdNum = 0x1034;
+constexpr std::uint32_t kRaxAch0TxbdIdx = 0x1058;
+constexpr std::uint32_t kRaxCh8TxbdIdx = 0x1078;
+constexpr std::uint32_t kRaxAch0BdramCtrl = 0x1200;
+constexpr std::uint32_t kRaxCh8BdramCtrl = 0x1220;
+constexpr std::uint32_t kRaxAch0TxbdDesaL = 0x1110;
+constexpr std::uint32_t kRaxCh8TxbdDesaL = 0x1150;
+constexpr std::uint32_t kBdramAch0 = 0u | (5u << 8) | (2u << 16);
+constexpr std::uint32_t kBdramCh8 = 40u | (5u << 8) | (1u << 16);
 
 // DMAC/DLE/HFC, reg.h:547-582,1086-1096,1159-1162,1373-1402,1577-1599.
 constexpr std::uint32_t kRaxHciFuncEn = 0x8380;
@@ -209,9 +221,14 @@ constexpr std::uint32_t kRaxWdtStatus = 0x0044;     // reg.h:11156
 constexpr std::uint32_t kFsWdtInt = 1u << 8;        // reg.h:11157
 constexpr std::uint32_t kFsWdtIntMsk = 1u << 0;     // reg.h:11158
 
-// One descriptor page, 64 one-page TX buffers, 64 three-page RX buffers and
-// 64 one-page RPQ buffers = 321 pages; reserve some headroom for run fitting.
+// One shared descriptor page (also packs the first data payload), 64 one-page
+// CH12 buffers, two 2-page TXWD regions, 16 new payload pages per 1024B data
+// channel (4 buffers/page), 64 three-page RX buffers and 64 one-page RPQ
+// buffers = 357 pages.  Request up to384 below-4GiB pages but accept as few
+// as the exact requirement: requiring all448 on a fragmented low-memory run
+// made DMA init intermittently fail before the data rings were programmed.
 constexpr std::size_t kDmaPoolPages = 384;
+constexpr std::size_t kDmaMinPoolPages = 357;
 static_assert(kRxBufferBytes > DmaPool::kPageBytes &&
                   kRxBufferBytes <= 3 * DmaPool::kPageBytes,
               "AX full RX buffers occupy three contiguous 4 KiB pages");
@@ -263,6 +280,23 @@ constexpr std::uint16_t pack_bd_opt(std::uint64_t address) {
   return static_cast<std::uint16_t>(((address >> 26) & kBdDmaHiMask));
 }
 
+struct DataTxRing {
+  Rtw8852aDataTxChannel channel = Rtw8852aDataTxChannel::Ach0;
+  DmaBuf descriptors{};
+  // Each 128-byte TXWD page is an independent small DMA allocation (packed by
+  // DmaPool into ordinary single pages).  Hardware addresses each page through
+  // its TXBD, so no physically contiguous multi-page WD region is required.
+  std::array<DmaBuf, kDmaRingSize> wd_pages{};
+  std::array<DmaBuf, kDmaRingSize> payloads{};
+  std::array<bool, kDmaRingSize> in_flight{};
+  std::uint16_t producer = 0;
+  std::uint32_t num_reg = 0;
+  std::uint32_t idx_reg = 0;
+  std::uint32_t bdram_reg = 0;
+  std::uint32_t bdram_value = 0;
+  std::uint32_t desa_reg = 0;
+};
+
 std::array<REGPROXY_OP, 5> make_close_ops() {
   // These replay on handle close, including a crashing process.  AX addresses
   // and bit positions come from pci.h:673-710; do not substitute R_BE values.
@@ -289,6 +323,11 @@ struct Rtw8852aDma::Impl {
   std::array<DmaBuf, kDmaRingSize> tx_buffers{};
   std::array<DmaBuf, kDmaRingSize> rxq_buffers{};
   std::array<DmaBuf, kDmaRingSize> rpq_buffers{};
+  std::array<DataTxRing, 2> data_tx{};
+  bool compact_rx_layout = false;
+  std::uint32_t rx_buffer_bytes_used = kRxBufferBytes;
+  std::size_t pool_pages_locked_latched = 0;
+  std::size_t pool_pages_used_latched = 0;
   std::uint16_t tx_producer = 0;
   std::uint16_t rxq_host = 0;
   std::uint16_t rpq_host = 0;
@@ -303,6 +342,7 @@ struct Rtw8852aDma::Impl {
   std::uint64_t rpq_seen = 0;
   std::vector<std::vector<std::uint8_t>> c2h_reports;
   std::vector<Rtw8852aRawRxBuffer> raw_rx_buffers;
+  std::vector<Rtw8852aRppReport> rpp_reports;
 
   bool read32(std::uint32_t address, std::uint32_t& value, std::string& error,
               const char* name);
@@ -340,7 +380,8 @@ struct Rtw8852aDma::Impl {
   bool prepare_dmac(std::string& error);
   bool prepare_dle(std::string& error);
   bool prepare_hfc_h2c(std::string& error);
-  bool allocate_dma(std::string& error);
+  bool allocate_dma(std::string& error,
+                    const std::function<void(const std::string&)>& log);
   bool pcie_pre_init(std::string& error);
   bool startup_cpu(std::string& error);
   bool disable_cpu(std::string& error);
@@ -636,43 +677,218 @@ bool Rtw8852aDma::Impl::prepare_dmac(std::string& error) {
   return prepare_hfc_h2c(error);
 }
 
-bool Rtw8852aDma::Impl::allocate_dma(std::string& error) {
-  pool = std::make_unique<DmaPool>();
-  if (!pool->init(kDmaPoolPages, kDmaPoolPages, error, 1ull << 32)) {
-    error = "AX DMA pool allocation failed: " + error;
-    return false;
-  }
-  tx_descriptors = pool->alloc(kDmaRingSize * sizeof(AxTxBd), 256);
-  rxq_descriptors = pool->alloc(kDmaRingSize * sizeof(AxRxBd), 256);
-  rpq_descriptors = pool->alloc(kDmaRingSize * sizeof(AxRxBd), 256);
-  for (auto& buffer : tx_buffers) buffer = pool->alloc_page();
-  // rtw89_pci_alloc_rx_ring allocates buf_sz=RTW89_PCI_RX_BUF_SIZE (11498)
-  // contiguous bytes for each RXQ entry.  RPQ release records stay one page.
-  for (auto& buffer : rxq_buffers) buffer = pool->alloc(kRxBufferBytes, 256);
-  for (auto& buffer : rpq_buffers) buffer = pool->alloc_page();
-  pool->trim();
-  if (!tx_descriptors || !rxq_descriptors || !rpq_descriptors) {
-    error = "AX DMA descriptor ring allocation failed below 4 GiB";
-    return false;
-  }
-  for (std::size_t i = 0; i < kDmaRingSize; ++i) {
-    if (!tx_buffers[i] || !rxq_buffers[i] || !rpq_buffers[i]) {
-      error = "AX DMA payload/RX buffer allocation failed below 4 GiB";
+bool Rtw8852aDma::Impl::allocate_dma(
+    std::string& error, const std::function<void(const std::string&)>& log) {
+  static_assert(kDataTxMaxPayloadBytes <= DmaPool::kPageBytes,
+                "data payload buffers must be packable into one page");
+  static_assert(kDataTxWdPageBytes <= DmaPool::kPageBytes,
+                "TXWD page slots must be packable into one page");
+  static_assert(kDmaRingSize * sizeof(AxTxBd) <= DmaPool::kPageBytes);
+
+  auto reset_buffers = [&]() {
+    tx_descriptors = {};
+    rxq_descriptors = {};
+    rpq_descriptors = {};
+    for (auto& b : tx_buffers) b = {};
+    for (auto& b : rxq_buffers) b = {};
+    for (auto& b : rpq_buffers) b = {};
+    for (auto& ring : data_tx) {
+      ring.descriptors = {};
+      for (auto& b : ring.wd_pages) b = {};
+      for (auto& b : ring.payloads) b = {};
+      ring.in_flight.fill(false);
+      ring.producer = 0;
+    }
+  };
+  auto prepare_ring_metadata = [&]() {
+    data_tx[0].channel = Rtw8852aDataTxChannel::Ach0;
+    data_tx[0].num_reg = kRaxAch0TxbdNum;
+    data_tx[0].idx_reg = kRaxAch0TxbdIdx;
+    data_tx[0].bdram_reg = kRaxAch0BdramCtrl;
+    data_tx[0].bdram_value = kBdramAch0;
+    data_tx[0].desa_reg = kRaxAch0TxbdDesaL;
+    data_tx[1].channel = Rtw8852aDataTxChannel::Ch8Mgmt;
+    data_tx[1].num_reg = kRaxCh8TxbdNum;
+    data_tx[1].idx_reg = kRaxCh8TxbdIdx;
+    data_tx[1].bdram_reg = kRaxCh8BdramCtrl;
+    data_tx[1].bdram_value = kBdramCh8;
+    data_tx[1].desa_reg = kRaxCh8TxbdDesaL;
+  };
+  auto pool_stats = [&]() {
+    if (!pool) return std::string("pool=<null>");
+    return "pages_locked=" + std::to_string(pool->pages_locked()) +
+           " pages_used=" + std::to_string(pool->pages_used()) +
+           " longest_run=" + std::to_string(pool->longest_run()) +
+           " runs_of_3=" + std::to_string(pool->runs_of(3)) +
+           " runs_of_2=" + std::to_string(pool->runs_of(2)) +
+           " runs_of_1=" + std::to_string(pool->runs_of(1)) +
+           " host_available_bytes=" + std::to_string(DmaPool::available_bytes());
+  };
+
+  // One attempt at a concrete layout.  Large physically-contiguous blocks are
+  // allocated first (full RX layout needs 64 runs of three pages).  The compact
+  // layout uses only single-page allocations: RX buffers are exactly one page,
+  // and TXWD pages (128B), payloads (1024B) and descriptor rings are packed
+  // into single pages.  Thus packet loss/fragmentation of low physical memory
+  // cannot break a multi-page run requirement in compact mode.
+  auto allocate_layout = [&](bool compact, std::size_t request_pages,
+                             std::size_t min_pages) -> bool {
+    reset_buffers();
+    pool.reset();
+    compact_rx_layout = compact;
+    rx_buffer_bytes_used = compact ? kRxCompactBufferBytes : kRxBufferBytes;
+    prepare_ring_metadata();
+    const char* layout = compact ? "compact4096" : "full11498";
+    pool = std::make_unique<DmaPool>();
+    std::string init_error;
+    if (!pool->init(request_pages, min_pages, init_error, 1ull << 32)) {
+      error = std::string("DMA pool init[") + layout + "] failed: " + init_error +
+              " [requested_pages=" + std::to_string(request_pages) +
+              " min_pages=" + std::to_string(min_pages) +
+              " host_available_bytes=" + std::to_string(DmaPool::available_bytes()) + "]";
+      pool.reset();
       return false;
     }
-    // pci.c:3532-3605: every RX buffer starts with its 32-bit RXBD info word
-    // written by the hardware; the descriptor ring points at its physical page.
-    const auto rxq = AxRxBd{static_cast<std::uint16_t>(rxq_buffers[i].size),
-                             pack_bd_opt(rxq_buffers[i].pa),
-                             static_cast<std::uint32_t>(rxq_buffers[i].pa)};
-    const auto rpq = AxRxBd{static_cast<std::uint16_t>(rpq_buffers[i].size),
-                             pack_bd_opt(rpq_buffers[i].pa),
-                             static_cast<std::uint32_t>(rpq_buffers[i].pa)};
-    std::memcpy(rxq_descriptors.va + i * sizeof(rxq), &rxq, sizeof(rxq));
-    std::memcpy(rpq_descriptors.va + i * sizeof(rpq), &rpq, sizeof(rpq));
+    pool_pages_locked_latched = pool->pages_locked();
+    if (log) {
+      std::ostringstream out;
+      out << "rtw8852a: DMA pool locked layout=" << layout << " requested_pages="
+          << request_pages << " min_pages=" << min_pages << ' ' << pool_stats()
+          << " rx_ring=64 rx_buffer_bytes=" << rx_buffer_bytes_used;
+      log(out.str());
+    }
+    auto failed_at = [&](const std::string& what) {
+      error = std::string("DMA allocation[") + layout + "] failed at " + what +
+              " [" + pool_stats() + "]";
+      return false;
+    };
+
+    // --- all multi-page allocations first ---
+    if (!compact) {
+      for (std::size_t i = 0; i < kDmaRingSize; ++i) {
+        rxq_buffers[i] = pool->alloc(kRxBufferBytes, 256);
+        if (!rxq_buffers[i]) {
+          return failed_at("RXQ buffer[" + std::to_string(i) + "] size=" +
+                           std::to_string(kRxBufferBytes) + " (3 contiguous pages)");
+        }
+      }
+    }
+
+    // --- single-page allocations only from here on ---
+    if (tx_descriptors = pool->alloc(kDmaRingSize * sizeof(AxTxBd), 256);
+        !tx_descriptors) {
+      return failed_at("TX descriptor ring(CH12) size=512");
+    }
+    if (rxq_descriptors = pool->alloc(kDmaRingSize * sizeof(AxRxBd), 256);
+        !rxq_descriptors) {
+      return failed_at("RXQ descriptor ring size=512");
+    }
+    if (rpq_descriptors = pool->alloc(kDmaRingSize * sizeof(AxRxBd), 256);
+        !rpq_descriptors) {
+      return failed_at("RPQ descriptor ring size=512");
+    }
+    for (std::size_t idx = 0; idx < data_tx.size(); ++idx) {
+      auto& ring = data_tx[idx];
+      const char* rn = idx == 0 ? "ACH0" : "CH8";
+      if (ring.descriptors = pool->alloc(kDmaRingSize * sizeof(AxTxBd), 256);
+          !ring.descriptors) {
+        return failed_at(std::string(rn) + " descriptor ring size=512");
+      }
+      for (std::size_t s = 0; s < kDmaRingSize; ++s) {
+        std::string what = std::string(rn) + " TXWD page slot[" + std::to_string(s) + "]";
+        ring.wd_pages[s] = pool->alloc(kDataTxWdPageBytes, 128);
+        if (!ring.wd_pages[s]) return failed_at(what + " size=128 align=128");
+      }
+      for (std::size_t s = 0; s < kDmaRingSize; ++s) {
+        std::string what = std::string(rn) + " payload buffer[" + std::to_string(s) + "]";
+        ring.payloads[s] = pool->alloc(kDataTxMaxPayloadBytes, 64);
+        if (!ring.payloads[s]) return failed_at(what + " size=1024 align=64");
+      }
+    }
+    for (std::size_t i = 0; i < kDmaRingSize; ++i) {
+      tx_buffers[i] = pool->alloc_page();
+      if (!tx_buffers[i]) return failed_at("CH12 TX buffer[" + std::to_string(i) + "] size=4096");
+    }
+    if (compact) {
+      for (std::size_t i = 0; i < kDmaRingSize; ++i) {
+        rxq_buffers[i] = pool->alloc(kRxCompactBufferBytes, 256);
+        if (!rxq_buffers[i]) {
+          return failed_at("RXQ compact buffer[" + std::to_string(i) + "] size=4096");
+        }
+      }
+    }
+    for (std::size_t i = 0; i < kDmaRingSize; ++i) {
+      rpq_buffers[i] = pool->alloc_page();
+      if (!rpq_buffers[i]) return failed_at("RPQ buffer[" + std::to_string(i) + "] size=4096");
+    }
+    pool->trim();
+    pool_pages_used_latched = pool->pages_used();
+    if (log) {
+      std::ostringstream out;
+      out << "rtw8852a: DMA buffers allocated layout=" << layout << ' ' << pool_stats()
+          << " tx_descriptors=" << tx_descriptors.size << " rxq_descriptors="
+          << rxq_descriptors.size << " rpq_descriptors=" << rpq_descriptors.size
+          << " rxq_buffer_bytes=" << rxq_buffers[0].size
+          << " data_wd_slots=2x64 txwd_bytes=" << kDataTxWdPageBytes
+          << " payload_bytes=" << kDataTxMaxPayloadBytes;
+      log(out.str());
+    }
+    // Populate RXBD/RPQ descriptors only after every allocation succeeded.
+    for (std::size_t i = 0; i < kDmaRingSize; ++i) {
+      const auto rxq = AxRxBd{static_cast<std::uint16_t>(rxq_buffers[i].size),
+                               pack_bd_opt(rxq_buffers[i].pa),
+                               static_cast<std::uint32_t>(rxq_buffers[i].pa)};
+      const auto rpq = AxRxBd{static_cast<std::uint16_t>(rpq_buffers[i].size),
+                               pack_bd_opt(rpq_buffers[i].pa),
+                               static_cast<std::uint32_t>(rpq_buffers[i].pa)};
+      std::memcpy(rxq_descriptors.va + i * sizeof(rxq), &rxq, sizeof(rxq));
+      std::memcpy(rpq_descriptors.va + i * sizeof(rpq), &rpq, sizeof(rpq));
+    }
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    return true;
+  };
+
+  std::string full_error;
+  std::string compact_error;
+  for (int attempt = 1; attempt <= 2; ++attempt) {
+    if (allocate_layout(false, kDmaPoolPages, kDmaMinPoolPages)) {
+      error.clear();
+      return true;
+    }
+    full_error = error;
+    if (log) {
+      log("rtw8852a: DMA full RX layout attempt " + std::to_string(attempt) +
+          "/2 failed: " + error);
+    }
+    reset_buffers();
+    pool.reset();
   }
-  std::atomic_thread_fence(std::memory_order_seq_cst);
-  return true;
+  for (int attempt = 1; attempt <= 2; ++attempt) {
+    if (allocate_layout(true, 256, 229)) {
+      error.clear();
+      if (log) {
+        log("rtw8852a: DMA compact RX fallback succeeded after full layout failure: " +
+            full_error);
+        log("rtw8852a: WARNING compact RX buffers are 4096B (64 ring); frames <=4096B "
+            "(normal Beacon/management/control/data) stay one buffer, larger MPDUs depend "
+            "on hardware FS/LS segmentation which the RX parser supports but full11498 layout was unavailable");
+      }
+      return true;
+    }
+    compact_error = error;
+    if (log) {
+      log("rtw8852a: DMA compact RX layout attempt " + std::to_string(attempt) +
+          "/2 failed: " + error);
+    }
+    reset_buffers();
+    pool.reset();
+  }
+  compact_rx_layout = false;
+  pool_pages_locked_latched = 0;
+  pool_pages_used_latched = 0;
+  error = "AX DMA payload/RX buffer allocation failed below 4 GiB; full11498: " +
+          full_error + "; compact4096: " + compact_error;
+  return false;
 }
 
 bool Rtw8852aDma::Impl::pcie_pre_init(std::string& error) {
@@ -759,6 +975,20 @@ bool Rtw8852aDma::Impl::pcie_pre_init(std::string& error) {
       !write32(kRaxCh12TxbdDesaL + 4, static_cast<std::uint32_t>(tx_descriptors.pa >> 32),
                error, "CH12 TXBD address high"))
     return false;
+  // rtw89_pci_reset_trx_rings for data ACH0/CH8: 8-byte TXBD rings, AX dual
+  // BDRAM table values, and 64-bit descriptor base (physical is below 4 GiB).
+  for (const auto& ring : data_tx) {
+    const char* name = ring.channel == Rtw8852aDataTxChannel::Ach0 ? "ACH0" : "CH8";
+    if (!wr16(ring.num_reg, static_cast<std::uint16_t>(kDmaRingSize), error, name) ||
+        !write32(ring.bdram_reg, ring.bdram_value, error, name) ||
+        !write32(ring.desa_reg, static_cast<std::uint32_t>(ring.descriptors.pa), error,
+                 name) ||
+        !write32(ring.desa_reg + 4,
+                 static_cast<std::uint32_t>(ring.descriptors.pa >> 32), error, name)) {
+      error = std::string("AX ") + name + " TX ring programming: " + error;
+      return false;
+    }
+  }
   const auto program_rx = [&](std::uint32_t num_reg, std::uint32_t desa_reg,
                               const DmaBuf& descriptors, const char* name) {
     return wr16(num_reg, static_cast<std::uint16_t>(kDmaRingSize), error, name) &&
@@ -1010,14 +1240,57 @@ bool Rtw8852aDma::Impl::pump_rx(std::string& error) {
       return false;
     }
   }
-  // RPQ releases are not decoded in M2, but completed buffers must be returned
-  // or a long FWDL stream could exhaust the release ring.  Same AX index layout
-  // as RXQ (pci.h:539-590; rtw89_pci_rxbd_increase).
+  // RPQ carries TX completion release reports (RPP).  Linux release_tx_skbs
+  // (pci.c:663-711) reads the AX RX descriptor at raw+4 and walks 4-byte RPP
+  // records from desc.offset+rxd_len to rx_info.len.  Completed buffers are
+  // always returned with the same AX index layout as RXQ.
   std::uint32_t rpq_hw = 0;
   if (!drain_ring(kRaxRpqRxbdIdx, rpq_hw, "RPQ", error)) return false;
-  if (rpq_hw != rpq_host) {
-    rpq_seen += (rpq_hw + kDmaRingSize - rpq_host) % kDmaRingSize;
-    rpq_host = static_cast<std::uint16_t>(rpq_hw);
+  const bool rpq_consumed = rpq_hw != rpq_host;
+  while (rpq_hw != rpq_host) {
+    const DmaBuf& buffer = rpq_buffers[rpq_host];
+    if (!buffer) {
+      error = "RPQ reported a buffer without backing memory";
+      return false;
+    }
+    std::atomic_thread_fence(std::memory_order_acquire);
+    const std::uint8_t* raw = buffer.va;
+    const std::uint32_t info = read_le32(raw);
+    const bool fs = ((info >> 15) & 1u) != 0;
+    const bool ls = ((info >> 14) & 1u) != 0;
+    const std::uint32_t len = info & 0x3fffu;
+    if (fs && ls && len >= 8 && len <= buffer.size) {
+      const std::uint32_t rxd0 = read_le32(raw + 4);
+      const std::uint32_t rxd_len = ((rxd0 >> 31) & 1u) ? 32u : 16u;
+      const std::uint32_t drv_len = ((rxd0 >> 28) & 7u) * 8u;
+      const std::uint32_t offset = 4u + rxd_len + drv_len; // AX shift stays 0
+      if (offset <= len) {
+        for (std::uint32_t at = offset; at + 4u <= len; at += 4u) {
+          const std::uint32_t dword = read_le32(raw + at);
+          Rtw8852aRppReport report;
+          report.raw = dword;
+          report.mac_id = static_cast<std::uint8_t>(dword & 0xffu);
+          report.qsel = static_cast<std::uint8_t>((dword >> 8) & 0x1fu);
+          report.tx_status = static_cast<std::uint8_t>((dword >> 13) & 7u);
+          report.seq = static_cast<std::uint16_t>((dword >> 16) & 0x7fffu);
+          report.polluted = ((dword >> 31) & 1u) != 0;
+          rpp_reports.push_back(report);
+          // TXWD page seq is the ring slot index.  Only report completion
+          // releases the host page; status values are left for the TX layer.
+          if (report.seq < kDmaRingSize) {
+            const bool is_ach0_data = report.qsel <= 0x03u;
+            const bool is_ch8_mgmt = report.qsel == 0x12u;
+            if (is_ach0_data) data_tx[0].in_flight[report.seq] = false;
+            if (is_ch8_mgmt) data_tx[1].in_flight[report.seq] = false;
+          }
+        }
+      }
+    }
+    ++rpq_seen;
+    rpq_host = static_cast<std::uint16_t>((rpq_host + 1) % kDmaRingSize);
+  }
+  if (rpq_consumed) {
+    std::atomic_thread_fence(std::memory_order_seq_cst);
     if (!proxy.write16(kRaxRpqRxbdIdx, rpq_host)) {
       error = "RPQ host index return write failed";
       return false;
@@ -1215,7 +1488,7 @@ bool Rtw8852aDma::init(std::uint8_t cv, std::string& error,
   impl_->log_sink = log;
   if (!impl_->prepare_dmac(error)) return false;
   if (log) log("rtw8852a: DMAC/DLE/HFC firmware-only pre-init complete (H2C FC enabled)");
-  if (!impl_->allocate_dma(error)) return false;
+  if (!impl_->allocate_dma(error, log)) return false;
   if (!impl_->pcie_pre_init(error)) return false;
   initialized_ = true;
   if (log) {
@@ -1269,6 +1542,105 @@ std::vector<Rtw8852aRawRxBuffer> Rtw8852aDma::take_raw_rx_buffers() {
   return buffers;
 }
 
+std::vector<Rtw8852aRppReport> Rtw8852aDma::take_rpp_reports() {
+  if (!impl_) return {};
+  std::vector<Rtw8852aRppReport> reports;
+  reports.swap(impl_->rpp_reports);
+  return reports;
+}
+
+bool Rtw8852aDma::acquire_data_tx_page(Rtw8852aDataTxChannel channel,
+                                       Rtw8852aDataTxPage& page,
+                                       std::string& error) {
+  if (!impl_ || !initialized_) {
+    error = "data TX page requires initialized AX DMA";
+    return false;
+  }
+  const std::size_t index =
+      channel == Rtw8852aDataTxChannel::Ach0 ? 0u : 1u;
+  if (channel != Rtw8852aDataTxChannel::Ach0 &&
+      channel != Rtw8852aDataTxChannel::Ch8Mgmt) {
+    error = "unsupported AX data TX channel";
+    return false;
+  }
+  auto& ring = impl_->data_tx[index];
+  const std::uint16_t slot = ring.producer;
+  if (slot >= kDmaRingSize || ring.in_flight[slot]) {
+    error = std::string(channel == Rtw8852aDataTxChannel::Ach0 ? "ACH0" : "CH8") +
+            " TX ring full: no free TXWD page at slot " + std::to_string(slot) +
+            " (waiting for RPP release)";
+    return false;
+  }
+  auto wd = std::span<std::uint8_t>(
+      reinterpret_cast<std::uint8_t*>(ring.wd_pages[slot].va),
+      static_cast<std::size_t>(ring.wd_pages[slot].size));
+  auto payload = std::span<std::uint8_t>(
+      reinterpret_cast<std::uint8_t*>(ring.payloads[slot].va),
+      static_cast<std::size_t>(ring.payloads[slot].size));
+  std::fill(wd.begin(), wd.end(), 0);
+  page = Rtw8852aDataTxPage{};
+  page.slot = slot;
+  page.sequence = slot;
+  page.txwd_page = wd;
+  page.payload = payload;
+  page.txwd_pa = ring.wd_pages[slot].pa;
+  page.payload_pa = ring.payloads[slot].pa;
+  error.clear();
+  return true;
+}
+
+bool Rtw8852aDma::submit_data_tx_page(Rtw8852aDataTxChannel channel,
+                                      std::uint16_t slot, std::uint16_t txwd_len,
+                                      std::uint16_t payload_len, std::string& error) {
+  if (!impl_ || !initialized_) {
+    error = "data TX submit requires initialized AX DMA";
+    return false;
+  }
+  if (channel != Rtw8852aDataTxChannel::Ach0 &&
+      channel != Rtw8852aDataTxChannel::Ch8Mgmt) {
+    error = "unsupported AX data TX channel";
+    return false;
+  }
+  auto& ring = impl_->data_tx[channel == Rtw8852aDataTxChannel::Ach0 ? 0u : 1u];
+  const char* name = channel == Rtw8852aDataTxChannel::Ach0 ? "ACH0" : "CH8";
+  if (slot != ring.producer || slot >= kDmaRingSize) {
+    error = std::string(name) + " TX submit slot " + std::to_string(slot) +
+            " is not the next producer " + std::to_string(ring.producer);
+    return false;
+  }
+  if (txwd_len == 0 || txwd_len > kDataTxWdPageBytes ||
+      payload_len == 0 || payload_len > kDataTxMaxPayloadBytes ||
+      ring.payloads[slot].size < payload_len) {
+    error = std::string(name) + " TX submit invalid lengths txwd=" +
+            std::to_string(txwd_len) + " payload=" + std::to_string(payload_len);
+    return false;
+  }
+  const std::uint64_t wd_pa = ring.wd_pages[slot].pa;
+  AxTxBd txbd{};
+  txbd.length = txwd_len;
+  txbd.opt = static_cast<std::uint16_t>(kTxbdLs | pack_bd_opt(wd_pa));
+  txbd.dma = static_cast<std::uint32_t>(wd_pa);
+  std::memcpy(reinterpret_cast<std::uint8_t*>(ring.descriptors.va) +
+                  static_cast<std::size_t>(slot) * sizeof(AxTxBd),
+              &txbd, sizeof(txbd));
+  ring.in_flight[slot] = true;
+  const std::uint16_t next = static_cast<std::uint16_t>((slot + 1) % kDmaRingSize);
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+  if (!impl_->proxy.write16(ring.idx_reg, next)) {
+    ring.in_flight[slot] = false;
+    error = std::string(name) + " TXBD host index write failed at slot " +
+            std::to_string(slot);
+    return false;
+  }
+  ring.producer = next;
+  error.clear();
+  return true;
+}
+
+bool Rtw8852aDma::compact_rx_layout() const noexcept {
+  return impl_ && impl_->compact_rx_layout;
+}
+
 bool Rtw8852aDma::stop(std::string& error,
                        const std::function<void(const std::string&)>& log) {
   if (!impl_) return true;
@@ -1314,7 +1686,11 @@ std::string Rtw8852aDma::describe_status() const {
     const char* name;
     std::uint32_t address;
   };
-  constexpr std::array<Entry, 22> entries{{
+  // Keep this count derived from the actual initializer.  A previous
+  // hard-coded 26 with only 24 entries zero-initialized the tail to
+  // {nullptr, 0}; streaming entry.name then crashed the failure path with an
+  // access violation before any snapshot could be printed.
+  constexpr Entry entries[] = {
       {"WCPU_FW_CTRL", kRaxWcpuFwCtrl},
       {"PLATFORM_ENABLE", kRaxPlatformEnable},
       {"SYS_CLK_CTRL", kRaxSysClkCtrl},
@@ -1334,16 +1710,20 @@ std::string Rtw8852aDma::describe_status() const {
       {"PCIE_DMA_BUSY1", kRaxPcieDmaBusy1},
       {"PCIE_DMA_BUSY2", kRaxPcieDmaBusy2},
       {"CH12_TXBD_IDX", kRaxCh12TxbdIdx},
+      {"ACH0_TXBD_IDX", kRaxAch0TxbdIdx},
+      {"CH8_TXBD_IDX", kRaxCh8TxbdIdx},
       {"RXQ_RXBD_IDX", kRaxRxqRxbdIdx},
       {"RPQ_RXBD_IDX", kRaxRpqRxbdIdx},
       {"WDE_INI_STATUS", kRaxWdeIniStatus},
-  }};
+  };
+  static_assert(std::size(entries) == 24);
   std::ostringstream out;
   out << "rtw8852a: register snapshot before cleanup (host tx=" << impl_->tx_producer
       << ", rxq_host=" << impl_->rxq_host << ", rpq_host=" << impl_->rpq_host << ')';
   for (const auto& entry : entries) {
+    if (entry.name == nullptr) continue; // defensive: never stream a null name
     const std::uint32_t value = impl_->proxy.read32(entry.address);
-    out << "\n  " << entry.name << '=' << hex32(value);
+    if (entry.name != nullptr) out << "\n  " << entry.name << '=' << hex32(value);
   }
   // PLE_INI_STATUS is intentionally separate from the array only in ordering;
   // keep it grouped after the WDE status above for side-by-side diagnosis.
@@ -1351,6 +1731,17 @@ std::string Rtw8852aDma::describe_status() const {
   out << "\n  tx_submitted=" << impl_->tx_submitted << " rxq_seen=" << impl_->rxq_seen
       << " c2h_seen=" << impl_->c2h_seen << " malformed_rx=" << impl_->malformed_rx
       << " rpq_seen=" << impl_->rpq_seen;
+  out << "\n  DMA_POOL layout=" << (impl_->compact_rx_layout ? "compact4096" : "full11498")
+      << " rx_buffer_bytes=" << impl_->rx_buffer_bytes_used
+      << " pages_locked=" << impl_->pool_pages_locked_latched
+      << " pages_used=" << impl_->pool_pages_used_latched;
+  if (impl_->pool) {
+    out << " live_pages_locked=" << impl_->pool->pages_locked()
+        << " live_pages_used=" << impl_->pool->pages_used()
+        << " live_longest_run=" << impl_->pool->longest_run()
+        << " live_runs_of_3=" << impl_->pool->runs_of(3)
+        << " live_runs_of_2=" << impl_->pool->runs_of(2);
+  }
   if (impl_->proxy.failed()) out << " [one or more MMIO reads failed]";
   return out.str();
 }

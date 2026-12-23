@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: GPL-2.0-only
+// RTL8852AE AX data-plane TX: generic TXWD, address CAM H2C, MAC loopback.
+#pragma once
+
+#include "rtw8852a_dma.h"
+
+#include <array>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+class Rtw89Proxy;
+
+namespace rtw89::ax {
+
+using Rtw8852aMacAddress = std::array<std::uint8_t, 6>;
+inline constexpr Rtw8852aMacAddress kRtw8852aAwdlBssid{0x00, 0x25, 0x00, 0xff, 0x94, 0x73};
+inline constexpr Rtw8852aMacAddress kRtw8852aDefaultMac{0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
+
+// AX TXWD body(6 dwords) + info(6 dwords), followed by PciTxWpInfo (8B) and
+// PciTxAddrInfo32 (8B): the 64-byte data TXWD page used by Linux AX.
+struct Rtw8852aTxWdBody {
+  std::uint32_t dword[6]{};
+};
+struct Rtw8852aTxWdInfo {
+  std::uint32_t dword[6]{};
+};
+struct Rtw8852aPciTxAddrInfo {
+  std::uint16_t length = 0;
+  std::uint16_t option = 0;
+  std::uint32_t dma = 0;
+};
+static_assert(sizeof(Rtw8852aTxWdBody) == 24);
+static_assert(sizeof(Rtw8852aTxWdInfo) == 24);
+static_assert(sizeof(Rtw8852aPciTxAddrInfo) == 8);
+
+struct Rtw8852aLegacyRate {
+  std::uint16_t mbps = 0;
+  std::uint16_t hw_rate = 0; // rtw89_hw_rate enum value
+};
+[[nodiscard]] bool rtw8852a_legacy_rate(std::uint16_t mbps,
+                                        Rtw8852aLegacyRate& rate) noexcept;
+
+// Build the 64-byte AX TXWD page for a raw 802.11 management or data MPDU.
+// Only legacy OFDM/CCK rates and 20 MHz are produced in this milestone.
+// mac_id is 0; management maps to CH8/qsel0x12 and data to ACH0/qsel0x00.
+[[nodiscard]] bool rtw8852a_build_txwd_page(
+    std::span<const std::uint8_t> frame, std::uint16_t hw_rate,
+    std::uint16_t txwd_seq, std::uint64_t payload_pa, std::uint32_t payload_dma32,
+    std::uint16_t slot, std::uint8_t* page_out, std::size_t page_out_size,
+    std::uint16_t& txwd_len, std::uint8_t& channel_out, bool no_ack,
+    std::string& error);
+
+// rtw89_h2c_addr_cam_v0 layout (60 bytes) with AX's 0x40-byte address-CAM
+// entry length and BSSID-CAM length 0x08.  self is SMA/source, bssid is TMA
+// and BSSID-CAM value; net_type 0 NoLink, 1 AdHoc.
+[[nodiscard]] std::array<std::uint8_t, 60> rtw8852a_build_addr_cam_v0(
+    const Rtw8852aMacAddress& self, const Rtw8852aMacAddress& bssid,
+    std::uint8_t net_type) noexcept;
+
+// Raw management frames for bring-up. Sequence number is written into the
+// 802.11 header seq_ctrl (12-bit sequence, fragment zero).
+[[nodiscard]] std::vector<std::uint8_t> rtw8852a_build_probe_request(
+    const Rtw8852aMacAddress& source, std::string_view ssid, std::uint16_t seq);
+[[nodiscard]] std::vector<std::uint8_t> rtw8852a_build_awdl_action(
+    const Rtw8852aMacAddress& source, std::uint16_t seq);
+[[nodiscard]] std::vector<std::uint8_t> rtw8852a_build_loopback_data(
+    const Rtw8852aMacAddress& source, std::uint16_t seq);
+
+struct Rtw8852aTxStats {
+  std::uint64_t submitted = 0;
+  std::uint64_t done = 0;
+  std::uint64_t retry_limit = 0;
+  std::uint64_t life_time = 0;
+  std::uint64_t macid_drop = 0;
+  std::uint64_t noack_ok = 0; // NO_ACK: DONE or RETRY_LIMIT counts transmitted
+  std::uint64_t bad_status = 0;
+  std::uint64_t polluted = 0;
+  std::uint64_t unexpected = 0;
+  std::uint64_t ch8_submitted = 0;
+  std::uint64_t ach0_submitted = 0;
+};
+
+class Rtw8852aTx {
+ public:
+  Rtw8852aTx(Rtw89Proxy& proxy, Rtw8852aDma& dma,
+             std::uint8_t first_h2c_seq = 8);
+  ~Rtw8852aTx();
+  Rtw8852aTx(const Rtw8852aTx&) = delete;
+  Rtw8852aTx& operator=(const Rtw8852aTx&) = delete;
+
+  // Send AX addr_cam_v0 H2C update (cat MAC, class ADDR_CAM_UPDATE=6,
+  // func=0).  This is a fire-and-forget H2C like Linux rtw89_fw_h2c_cam;
+  // use the same firmware H2C sequence stream as Mac/Phy (default seq8).
+  bool set_mac_address(const Rtw8852aMacAddress& self, const Rtw8852aMacAddress& bssid,
+                       std::string& error,
+                       const std::function<void(const std::string&)>& log = {});
+
+  // R_AX_MAC_LOOPBACK (0xCC20) bit0 B_AX_MACLBK_EN, direct CMAC0 register.
+  bool set_mac_loopback(bool enable, std::string& error,
+                        const std::function<void(const std::string&)>& log = {});
+
+  // Build/acquire/submit one raw management/data frame on CH8/ACH0.
+  // Returns Submitted, Busy (ring full; poll and retry), or Failed.
+  enum class Result { Submitted, Busy, Failed };
+  Result transmit(std::span<const std::uint8_t> frame, std::uint16_t mbps,
+                  bool no_ack, std::string& error,
+                  const std::function<void(const std::string&)>& log = {});
+
+  // Pump RXQ/RPQ through DMA, decode RPP releases, update statistics and log
+  // each accepted report.  Raw RX segments remain queued for the RX parser.
+  bool poll(std::string& error,
+            const std::function<void(const std::string&)>& log = {});
+  [[nodiscard]] Rtw8852aTxStats stats() const noexcept;
+
+ private:
+  struct Impl;
+  std::unique_ptr<Impl> impl_;
+};
+
+} // namespace rtw89::ax

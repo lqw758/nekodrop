@@ -26,8 +26,12 @@ namespace rtw89::ax {
 inline constexpr std::uint32_t kDmaRingSize = 64;
 // Linux ax/pci RX buffer size: RTW89_PCI_RX_BUF_SIZE = 11454 + 40 + 4.
 // This covers a maximum MPDU plus RX descriptor/PHY report and keeps the
-// one-segment-per-RXBD layout used by rtw89_pci_rxbd_deliver_skbs.
+// one-segment-per-RXBD layout used by rtw89_pci_rxbd_deliver_skbs.  Each such
+// buffer needs three physically adjacent below-4GiB pages.  If Windows cannot
+// provide enough such runs, init automatically falls back to a one-page
+// (4096-byte) RX layout and reports it in the log/status.
 inline constexpr std::uint32_t kRxBufferBytes = 11454 + 40 + 4;
+inline constexpr std::uint32_t kRxCompactBufferBytes = 4096;
 
 // One hardware-written RXQ buffer, copied out before its host index is
 // returned.  rx_info is the first hardware dword (FS/LS/write length/tag);
@@ -36,6 +40,37 @@ inline constexpr std::uint32_t kRxBufferBytes = 11454 + 40 + 4;
 struct Rtw8852aRawRxBuffer {
   std::uint32_t rx_info = 0;
   std::vector<std::uint8_t> data;
+};
+
+// Data-plane TX channels allocated by this milestone.  CH8 is MAC0 management
+// (qsel B0_MGMT=0x12) and ACH0 is best-effort data (qsel BE_0=0).  CH12 stays
+// the separate firmware/H2C ring used by M2..M5.
+enum class Rtw8852aDataTxChannel : std::uint8_t { Ach0 = 0, Ch8Mgmt = 8 };
+
+// AX data TX uses one 128-byte TXWD page per MPDU: 24B body + 24B info +
+// 8B PciTxWpInfo + 8B addr-info = 64 bytes used.  Payload is a separate
+// contiguous DMA buffer (1024B minimum bring-up size), described by addr-info. Acquire returns
+// writable host spans for both; submit publishes the TXBD and kicks the ring.
+inline constexpr std::uint16_t kDataTxWdPageBytes = 128;
+inline constexpr std::uint16_t kDataTxMaxPayloadBytes = 1024;
+struct Rtw8852aDataTxPage {
+  std::uint16_t slot = 0;
+  std::uint16_t sequence = 0;
+  std::span<std::uint8_t> txwd_page;
+  std::span<std::uint8_t> payload;
+  std::uint64_t txwd_pa = 0;
+  std::uint64_t payload_pa = 0;
+};
+
+// AX RPP format (pci.h:1504-1515, pci.c:592-602): one 32-bit dword in an RPQ
+// payload.  tx_status 0=RTW89_TX_DONE, 1=retry limit, 2=lifetime, 3=drop.
+struct Rtw8852aRppReport {
+  std::uint32_t raw = 0;
+  std::uint16_t seq = 0;
+  std::uint8_t qsel = 0;
+  std::uint8_t tx_status = 0;
+  std::uint8_t mac_id = 0;
+  bool polluted = false;
 };
 
 // Build the 24-byte generic TXWD body (txwd_body / txwd_info, not the BE v2
@@ -91,6 +126,16 @@ class Rtw8852aDma {
   bool pump_c2h(std::string& error);
   std::vector<std::vector<std::uint8_t>> take_c2h_reports();
   std::vector<Rtw8852aRawRxBuffer> take_raw_rx_buffers();
+  std::vector<Rtw8852aRppReport> take_rpp_reports();
+
+  // Data-plane channels ACH0/CH8: reserve the next free 128B TXWD page plus a
+  // 1024B payload buffer, then publish.  A page remains in flight until its
+  // RPP (decoded from RPQ by pump_c2h) is taken/reclaims it.
+  bool acquire_data_tx_page(Rtw8852aDataTxChannel channel,
+                            Rtw8852aDataTxPage& page, std::string& error);
+  bool submit_data_tx_page(Rtw8852aDataTxChannel channel, std::uint16_t slot,
+                           std::uint16_t txwd_len, std::uint16_t payload_len,
+                           std::string& error);
 
   // Stop the AX HAXI/DMA channels, verify they are idle, and disarm close ops.
   // Safe to call after a partial init.  On failure the DMA pool and close ops
@@ -104,6 +149,8 @@ class Rtw8852aDma {
   [[nodiscard]] std::string describe_status() const;
 
   [[nodiscard]] bool initialized() const noexcept { return initialized_; }
+  // True when init fell back to one-page RX buffers (still FS/LS reassembled).
+  [[nodiscard]] bool compact_rx_layout() const noexcept;
 
  private:
   struct Impl;
