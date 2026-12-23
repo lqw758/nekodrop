@@ -11,6 +11,7 @@
 #include "rtw8852a_mac.h"
 #include "rtw8852a_phy.h"
 #include "rtw8852a_rx.h"
+#include "rtw8852a_rfk.h"
 #include "rtw8852a_tx.h"
 #include "rtw89_fw.h"
 
@@ -779,8 +780,12 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
                             std::to_string(static_cast<unsigned>(state.cv)) + ")");
                         if (!phy->init(image, state.efuse.rfe_type, error, log)) {
                             failure = "PHY init: " + error;
+                        } else if (!rtw89::ax::rtw8852a_rfk_init(*phy, proxy, log, error)) {
+                            failure = "RFK init: " + error;
                         } else if (!phy->set_channel(channel, width, error)) {
                             failure = "channel tune: " + error;
+                        } else if (!rtw89::ax::rtw8852a_rfk_channel(*phy, proxy, log, error)) {
+                            failure = "RFK channel: " + error;
                         } else if (!phy->configure_monitor_rx(true, error)) {
                             failure = "monitor RX configure: " + error;
                         } else {
