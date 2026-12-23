@@ -1922,7 +1922,13 @@ std::string Rtw8852aMac::describe_status() const {
   std::ostringstream out;
   out << "rtw8852a: MAC register snapshot";
   for (const auto& entry : entries) {
-    const std::uint32_t value = impl_->proxy.read32(entry.address);
+    // R_AX_SYS_FUNC_EN lives at offset 0x0002.  The register proxy rejects
+    // 32-bit accesses whose offset is not 4-byte aligned (and the sticky
+    // failure flag would then poison every later snapshot/stop/power-off
+    // read).  Read this 8-bit register with the matching width.
+    const std::uint32_t value = entry.address == axreg::R_AX_SYS_FUNC_EN
+                                    ? static_cast<std::uint32_t>(impl_->proxy.read8(entry.address))
+                                    : impl_->proxy.read32(entry.address);
     out << "\n  " << entry.name << '=' << hex32(value);
   }
   out << "\n  DMA_STOP2=" << hex32(impl_->proxy.read32(kRaxDmaStop2));

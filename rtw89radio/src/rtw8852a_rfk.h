@@ -63,17 +63,30 @@
 // `Logger` is rtw89::ax::Logger (std::function<void(const std::string&)>);
 // pass {} to stay silent.  Logs are prefixed "rtw8852a-rfk: ".
 //
-// Error / timeout policy
-// ----------------------
+// Error / timeout policy (revised after the first real-card run)
+// --------------------------------------------------------------
 // Bus errors (failed proxy/RF read/write) abort immediately and return false
 // with a stage/register/value description.  Calibration polls (RCK, ADDCK,
-// MSBK, DADCK, wait_rx_mode) mirror Linux's read_poll_timeout_atomic timing;
-// on timeout the remaining upstream steps are still executed (Linux only logs
-// them and keeps going), the timeout is logged and counted in stats(), and the
-// call returns false with the timeout list when options.fail_on_timeout is true
-// (default).  Set fail_on_timeout=false to reproduce Linux's warn-and-continue
-// return behaviour.  Per-stage results are always available in stats() and
-// describe_status().
+// MSBK, DADCK, wait_rx_mode) keep Linux's read_poll_timeout_atomic structure
+// (read first, then delay_us, then timeout_us from the first read), but the
+// TIMEOUTS are widened for user-mode RegProxy/IOCTL latency: Linux's atomic
+// bus gives RCK 20 us and ADDCK/MSBK/DADCK/wait_rx_mode 5-10 ms, which is far
+// below one Windows MMIO round trip.  The first real-card run showed RCK's
+// done bit (RF 0x1c BIT(3)) already set in the very next register read after
+// the poll had "timed out", and the RCK result was written back before the
+// hardware calibration finished.  Timeouts now are: RCK 50 ms, ADDCK 100 ms,
+// MSBK/DADCK 100 ms per poll, wait_rx_mode 50 ms (delay_us arguments stay
+// upstream's 2/1/2 us).  In addition, a completion observed by a confirming
+// re-read after the deadline is accepted as success (the bit may have landed
+// while the final read was in flight).
+//
+// On a genuine poll timeout the remaining upstream steps are still executed,
+// the timeout is logged ("TIMEOUT: ...") and counted in stats().  By default
+// fail_on_timeout is FALSE (bring-up): timeouts are reported as warnings in
+// the log and init()/channel() still return true so the probe can reach
+// set_channel()/TX and report diagnostics.  Set options.fail_on_timeout=true
+// for strict mode, where the call returns false with the timeout list.
+// Per-stage results are always available in stats() and describe_status().
 //
 // State: DACK measurements live in this object (Rtw8852aRfk).  The convenience
 // free functions create a fresh object per call; the Linux flow has no cross-
@@ -167,8 +180,9 @@ struct Rtw8852aRfkOptions {
   bool init_rx_dck = true;
   bool channel_rx_dck = true;
   // true: poll timeouts make init()/channel() return false (after running the
-  // remaining Linux steps).  false: timeouts are only logged/recorded.
-  bool fail_on_timeout = true;
+  // remaining Linux steps).  false (default, bring-up): timeouts are only
+  // logged as warnings and recorded in stats(); the call still returns true.
+  bool fail_on_timeout = false;
 };
 
 // Stateful RFK runner for one Rtw8852aPhy + RegProxy pair.  Not thread-safe;

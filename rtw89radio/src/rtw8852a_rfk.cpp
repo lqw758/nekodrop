@@ -59,6 +59,18 @@ constexpr std::size_t kAddcTavg = 100;  // ADDC_T_AVG (rtw8852a_rfk.c:354)
 // Linux errno ETIMEDOUT, only used for the upstream-style "ret = %d" log lines.
 constexpr int kETimedOut = -110;
 
+// Poll timeouts.  Linux's read_poll_timeout_atomic values assume an atomic
+// MMIO read costing ~1 us: RCK 20 us (delay 2), ADDCK/MSBK/DADCK 10000 us
+// (delay 1), wait_rx_mode 5000 us (delay 2).  A user-mode RegProxy/IOCTL round
+// trip on Windows is tens to hundreds of microseconds, so 20 us expires after
+// the very first read; the first real-card run showed RF 0x1c.BIT(3) set in
+// the next read right after the "timeout".  Keep the upstream delay_us values
+// and widen only the timeout budgets to give the hardware hundreds of retries.
+constexpr std::uint32_t kRckPollTimeoutUs = 50000;        // Linux: 20 us
+constexpr std::uint32_t kAddckPollTimeoutUs = 100000;     // Linux: 10000 us
+constexpr std::uint32_t kDackPollTimeoutUs = 100000;      // Linux: 10000 us
+constexpr std::uint32_t kWaitRxPollTimeoutUs = 50000;     // Linux: 5000 us
+
 std::string hex32(std::uint32_t value) {
   char text[11]{};
   std::snprintf(text, sizeof(text), "0x%08x", static_cast<unsigned>(value));
@@ -101,6 +113,10 @@ struct Rtw8852aRfk::Impl {
   bool is_tssi_mode[kRfPathMax] = {false, false};
   // Timeout descriptions collected during one init()/channel() call.
   std::vector<std::string> timeouts;
+  // Last poll_loop() diagnostics, appended to timeout log lines.
+  std::uint32_t last_poll_attempts = 0;
+  std::uint32_t last_poll_last_value = 0;
+  std::uint32_t last_poll_timeout_us = 0;
 
   // ---- logging -----------------------------------------------------------
   void log_msg(const std::string& text) const {
@@ -108,18 +124,33 @@ struct Rtw8852aRfk::Impl {
   }
   void note_timeout(const std::string& what) {
     ++stats.poll_timeouts;
-    timeouts.push_back(what);
-    if (log) log("rtw8852a-rfk: TIMEOUT: " + what);
+    char diag[96]{};
+    std::snprintf(diag, sizeof(diag), " [poll attempts=%u, last=0x%x, budget=%u us]",
+                  static_cast<unsigned>(last_poll_attempts),
+                  static_cast<unsigned>(last_poll_last_value),
+                  static_cast<unsigned>(last_poll_timeout_us));
+    const std::string full = what + diag;
+    timeouts.push_back(full);
+    if (log) log("rtw8852a-rfk: TIMEOUT: " + full);
   }
-  bool finish_timeouts(const char* stage, std::string& error) const {
-    if (timeouts.empty() || !options.fail_on_timeout) return true;
+  std::string timeout_summary() const {
     std::string joined;
     for (const auto& t : timeouts) {
       if (!joined.empty()) joined += "; ";
       joined += t;
     }
+    return joined;
+  }
+  bool finish_timeouts(const char* stage, std::string& error) {
+    if (timeouts.empty()) return true;
+    if (!options.fail_on_timeout) {
+      log_msg(std::string("WARNING: ") + stage + ": " + std::to_string(timeouts.size()) +
+              " calibration poll timeout(s) ignored (fail_on_timeout=false): " +
+              timeout_summary());
+      return true;
+    }
     error = std::string(stage) + ": " + std::to_string(timeouts.size()) +
-            " calibration poll timeout(s): " + joined;
+            " calibration poll timeout(s): " + timeout_summary();
     return false;
   }
 
@@ -242,16 +273,30 @@ struct Rtw8852aRfk::Impl {
   // Template matches include/linux/iopoll.h: read first (sleep_before_first =
   // false), succeed iff cond(value), otherwise if timeout_us elapsed since the
   // first read => -ETIMEDOUT, else delay_us and retry.  Bus errors abort.
+  // Windows deviation: when the deadline is reached, perform one confirming
+  // re-read before declaring a timeout, so a completion bit that landed while
+  // the last (slow) IOCTL was in flight is accepted instead of being reported
+  // as a timeout.
   template <typename ReadFn, typename CondFn>
   bool poll_loop(std::uint32_t delay_us_arg, std::uint32_t timeout_us, ReadFn&& read,
                  CondFn&& cond, bool& timed_out, std::string& /*error*/) {
     timed_out = false;
+    last_poll_attempts = 0;
+    last_poll_last_value = 0;
+    last_poll_timeout_us = timeout_us;
     const auto start = std::chrono::steady_clock::now();
     for (;;) {
       std::uint32_t value = 0;
       if (!read(value)) return false;
+      ++last_poll_attempts;
+      last_poll_last_value = value;
       if (cond(value)) return true;
       if (std::chrono::steady_clock::now() - start >= std::chrono::microseconds(timeout_us)) {
+        // Late-completion confirmation read (see comment above).
+        if (!read(value)) return false;
+        ++last_poll_attempts;
+        last_poll_last_value = value;
+        if (cond(value)) return true;
         timed_out = true;
         return true;
       }
@@ -343,10 +388,11 @@ struct Rtw8852aRfk::Impl {
     // read_poll_timeout_atomic(rtw89_read_rf, val, val, 2, 20, false,
     //                          rtwdev, path, 0x1c, BIT(3))
     bool timed_out = false;
-    if (!poll_rf_field(path, 0x1c, 0x8u, 2, 20, timed_out, error)) return false;
+    if (!poll_rf_field(path, 0x1c, 0x8u, 2, kRckPollTimeoutUs, timed_out, error)) return false;
     if (timed_out) {
       stats.rck_timeout[path] = true;
-      note_timeout("[RCK] S" + std::to_string(path) + " timeout: RF 0x1c BIT(3) not set within 20 us");
+      note_timeout("[RCK] S" + std::to_string(path) + " timeout: RF 0x1c BIT(3) not set within " +
+                   std::to_string(kRckPollTimeoutUs) + " us");
     }
     log_msg("[RCK] RCK ret = " + std::to_string(timed_out ? kETimedOut : 0));
 
@@ -550,10 +596,11 @@ struct Rtw8852aRfk::Impl {
     if (!parse_table(kT_rtw8852a_rfk_addck_trigger_defs_a, error)) return false;
     // read_poll_timeout_atomic(rtw89_phy_read32_mask, val, val, 1, 10000, false,
     //                          rtwdev, 0x1e00, BIT(0))
-    if (!poll_bb_field(0x1E00u, 0x1u, 1, 10000, timed_out, error)) return false;
+    if (!poll_bb_field(0x1E00u, 0x1u, 1, kAddckPollTimeoutUs, timed_out, error)) return false;
     if (timed_out) {
       stats.dack.addck_timeout[0] = true;
-      note_timeout("[DACK]S0 ADDCK timeout: BB 0x1e00 BIT(0) not set within 10000 us");
+      note_timeout("[DACK]S0 ADDCK timeout: BB 0x1e00 BIT(0) not set within " +
+                   std::to_string(kAddckPollTimeoutUs) + " us");
     }
     log_msg("[DACK]ADDCK ret = " + std::to_string(timed_out ? kETimedOut : 0));
     log_msg("[DACK]after S0 ADDCK");
@@ -565,10 +612,11 @@ struct Rtw8852aRfk::Impl {
     log_msg("[DACK]before S1 ADDCK");
     if (!check_addc(kPathB, error)) return false;
     if (!parse_table(kT_rtw8852a_rfk_addck_trigger_defs_b, error)) return false;
-    if (!poll_bb_field(0x3E00u, 0x1u, 1, 10000, timed_out, error)) return false;
+    if (!poll_bb_field(0x3E00u, 0x1u, 1, kAddckPollTimeoutUs, timed_out, error)) return false;
     if (timed_out) {
       stats.dack.addck_timeout[1] = true;
-      note_timeout("[DACK]S1 ADDCK timeout: BB 0x3e00 BIT(0) not set within 10000 us");
+      note_timeout("[DACK]S1 ADDCK timeout: BB 0x3e00 BIT(0) not set within " +
+                   std::to_string(kAddckPollTimeoutUs) + " us");
     }
     log_msg("[DACK]ADDCK ret = " + std::to_string(timed_out ? kETimedOut : 0));
     log_msg("[DACK]after S1 ADDCK");
@@ -593,26 +641,28 @@ struct Rtw8852aRfk::Impl {
     bool t1 = false, t2 = false;
     // read_poll_timeout_atomic(rtw89_phy_read32_mask, val, val, 1, 10000,
     //                          false, rtwdev, 0x5e28, BIT(15)) | ... 0x5e78 BIT(15)
-    if (!poll_bb_field(0x5E28u, 0x8000u, 1, 10000, t1, error)) return false;
-    if (!poll_bb_field(0x5E78u, 0x8000u, 1, 10000, t2, error)) return false;
+    if (!poll_bb_field(0x5E28u, 0x8000u, 1, kDackPollTimeoutUs, t1, error)) return false;
+    if (!poll_bb_field(0x5E78u, 0x8000u, 1, kDackPollTimeoutUs, t2, error)) return false;
     if (t1 || t2) {
       stats.dack.msbk_timeout[0] = true;
       note_timeout(std::string("[DACK]S0 MSBK timeout: BB 0x5e28 BIT(15) ") +
                    (t1 ? "timeout" : "ok") + ", BB 0x5e78 BIT(15) " +
-                   (t2 ? "timeout" : "ok") + " (10000 us each)");
+                   (t2 ? "timeout" : "ok") + " (" + std::to_string(kDackPollTimeoutUs) +
+                   " us each)");
     }
     log_msg("[DACK]DACK ret = " + std::to_string((t1 || t2) ? kETimedOut : 0));
 
     if (!parse_table(kT_rtw8852a_rfk_dack_defs_m_a, error)) return false;
     t1 = t2 = false;
     // ... 0x5e48 BIT(17) | ... 0x5e98 BIT(17)
-    if (!poll_bb_field(0x5E48u, 0x20000u, 1, 10000, t1, error)) return false;
-    if (!poll_bb_field(0x5E98u, 0x20000u, 1, 10000, t2, error)) return false;
+    if (!poll_bb_field(0x5E48u, 0x20000u, 1, kDackPollTimeoutUs, t1, error)) return false;
+    if (!poll_bb_field(0x5E98u, 0x20000u, 1, kDackPollTimeoutUs, t2, error)) return false;
     if (t1 || t2) {
       stats.dack.dadck_timeout[0] = true;
       note_timeout(std::string("[DACK]S0 DADACK timeout: BB 0x5e48 BIT(17) ") +
                    (t1 ? "timeout" : "ok") + ", BB 0x5e98 BIT(17) " +
-                   (t2 ? "timeout" : "ok") + " (10000 us each)");
+                   (t2 ? "timeout" : "ok") + " (" + std::to_string(kDackPollTimeoutUs) +
+                   " us each)");
     }
     log_msg("[DACK]DACK ret = " + std::to_string((t1 || t2) ? kETimedOut : 0));
 
@@ -629,26 +679,28 @@ struct Rtw8852aRfk::Impl {
     if (!parse_table(kT_rtw8852a_rfk_dack_defs_f_b, error)) return false;
     bool t1 = false, t2 = false;
     // ... 0x7e28 BIT(15) | ... 0x7e78 BIT(15)
-    if (!poll_bb_field(0x7E28u, 0x8000u, 1, 10000, t1, error)) return false;
-    if (!poll_bb_field(0x7E78u, 0x8000u, 1, 10000, t2, error)) return false;
+    if (!poll_bb_field(0x7E28u, 0x8000u, 1, kDackPollTimeoutUs, t1, error)) return false;
+    if (!poll_bb_field(0x7E78u, 0x8000u, 1, kDackPollTimeoutUs, t2, error)) return false;
     if (t1 || t2) {
       stats.dack.msbk_timeout[1] = true;
       note_timeout(std::string("[DACK]S1 MSBK timeout: BB 0x7e28 BIT(15) ") +
                    (t1 ? "timeout" : "ok") + ", BB 0x7e78 BIT(15) " +
-                   (t2 ? "timeout" : "ok") + " (10000 us each)");
+                   (t2 ? "timeout" : "ok") + " (" + std::to_string(kDackPollTimeoutUs) +
+                   " us each)");
     }
     log_msg("[DACK]DACK ret = " + std::to_string((t1 || t2) ? kETimedOut : 0));
 
     if (!parse_table(kT_rtw8852a_rfk_dack_defs_m_b, error)) return false;
     t1 = t2 = false;
     // ... 0x7e48 BIT(17) | ... 0x7e98 BIT(17)
-    if (!poll_bb_field(0x7E48u, 0x20000u, 1, 10000, t1, error)) return false;
-    if (!poll_bb_field(0x7E98u, 0x20000u, 1, 10000, t2, error)) return false;
+    if (!poll_bb_field(0x7E48u, 0x20000u, 1, kDackPollTimeoutUs, t1, error)) return false;
+    if (!poll_bb_field(0x7E98u, 0x20000u, 1, kDackPollTimeoutUs, t2, error)) return false;
     if (t1 || t2) {
       stats.dack.dadck_timeout[1] = true;
       note_timeout(std::string("[DACK]S1 DADACK timeout: BB 0x7e48 BIT(17) ") +
                    (t1 ? "timeout" : "ok") + ", BB 0x7e98 BIT(17) " +
-                   (t2 ? "timeout" : "ok") + " (10000 us each)");
+                   (t2 ? "timeout" : "ok") + " (" + std::to_string(kDackPollTimeoutUs) +
+                   " us each)");
     }
     log_msg("[DACK]DACK ret = " + std::to_string((t1 || t2) ? kETimedOut : 0));
 
@@ -747,7 +799,7 @@ struct Rtw8852aRfk::Impl {
       if (!(kpath & (1u << path))) continue;
       bool timed_out = false;
       if (!poll_loop(
-              2, 5000,
+              2, kWaitRxPollTimeoutUs,
               [&](std::uint32_t& value) {
                 return rf_read(path, 0x00, RR_MOD_MASK, value, error);
               },
@@ -756,7 +808,8 @@ struct Rtw8852aRfk::Impl {
       if (timed_out) {
         ++stats.rx_dck_wait_rx_timeouts;
         note_timeout("[RFK] Wait S" + std::to_string(path) +
-                     " to Rx mode timeout: RF 0x00 MOD stayed 2 for 5000 us");
+                     " to Rx mode timeout: RF 0x00 MOD stayed 2 for " +
+                     std::to_string(kWaitRxPollTimeoutUs) + " us");
       }
       log_msg("[RFK] Wait S" + std::to_string(path) + " to Rx mode!! (ret = " +
               std::to_string(timed_out ? kETimedOut : 0) + ")");
@@ -837,6 +890,7 @@ struct Rtw8852aRfk::Impl {
         if (!bb_clr(addr, 0x40000000u, error)) return false;
       }
     }
+    log_msg("[RX_DCK] RXDCK finish!!! (is_afe=" + std::string(is_afe ? "true" : "false") + ")");
     return true;
   }
 
@@ -891,6 +945,12 @@ struct Rtw8852aRfk::Impl {
       log_msg("ERROR: " + error);
       return false;
     }
+    log_msg("init complete: rck=" + std::string(stats.rck_done ? "yes" : "no") +
+            " dack=" + std::string(stats.dack.dack_done ? "yes" : "no") +
+            " rx_dck_runs=" + std::to_string(stats.rx_dck_runs) +
+            " poll_timeouts=" + std::to_string(stats.poll_timeouts) +
+            " bb_rw=" + std::to_string(stats.bb_reads) + "/" + std::to_string(stats.bb_writes) +
+            " rf_rw=" + std::to_string(stats.rf_reads) + "/" + std::to_string(stats.rf_writes));
     return true;
   }
 
@@ -917,6 +977,8 @@ struct Rtw8852aRfk::Impl {
       log_msg("ERROR: " + error);
       return false;
     }
+    log_msg("channel complete: rx_dck_runs=" + std::to_string(stats.rx_dck_runs) +
+            " poll_timeouts=" + std::to_string(stats.poll_timeouts));
     return true;
   }
 };
