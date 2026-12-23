@@ -24,9 +24,19 @@ namespace rtw89::ax {
 // FWCMDQ; pci.c:1340-1380 kicks off that ring).  A 64-entry ring is enough for
 // the sequential, one-command-in-flight M2 downloader; Linux allocates 256.
 inline constexpr std::uint32_t kDmaRingSize = 64;
-// M2 receives only short C2H reports.  Keep one page per RX buffer; the full
-// Linux 11500-byte Wi-Fi RX buffer size belongs to the later RX milestone.
-inline constexpr std::uint32_t kRxBufferBytes = 4096;
+// Linux ax/pci RX buffer size: RTW89_PCI_RX_BUF_SIZE = 11454 + 40 + 4.
+// This covers a maximum MPDU plus RX descriptor/PHY report and keeps the
+// one-segment-per-RXBD layout used by rtw89_pci_rxbd_deliver_skbs.
+inline constexpr std::uint32_t kRxBufferBytes = 11454 + 40 + 4;
+
+// One hardware-written RXQ buffer, copied out before its host index is
+// returned.  rx_info is the first hardware dword (FS/LS/write length/tag);
+// data is the remaining bytes raw[4..write_length), starting with the AX RX
+// descriptor.  rtw8852a_rx.cpp parses/reassembles these into MPDUs.
+struct Rtw8852aRawRxBuffer {
+  std::uint32_t rx_info = 0;
+  std::vector<std::uint8_t> data;
+};
 
 // Build the 24-byte generic TXWD body (txwd_body / txwd_info, not the BE v2
 // descriptor) used by RTL8852AE firmware commands.  Layout from txrx.h:69-115
@@ -80,6 +90,7 @@ class Rtw8852aDma {
   // the 8-byte C2H header, followed by its w2/body).  take clears the queue.
   bool pump_c2h(std::string& error);
   std::vector<std::vector<std::uint8_t>> take_c2h_reports();
+  std::vector<Rtw8852aRawRxBuffer> take_raw_rx_buffers();
 
   // Stop the AX HAXI/DMA channels, verify they are idle, and disarm close ops.
   // Safe to call after a partial init.  On failure the DMA pool and close ops

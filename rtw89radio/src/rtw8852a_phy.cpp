@@ -57,58 +57,134 @@ constexpr void store_le32(std::uint8_t* bytes, std::uint32_t value) {
 }
 
 namespace phyreg {
-// Numeric AX PHY constants expanded from Linux reg.h (same names retained).
+// Numeric AX PHY/channel constants expanded from Linux reg.h (same names retained).
+[[maybe_unused]] inline constexpr std::uint32_t B_2P4G_BAND_SEL = 0x00000002u;
+[[maybe_unused]] inline constexpr std::uint32_t B_AX_APP_MAC_INFO_RPT = 0x00000002u;
+[[maybe_unused]] inline constexpr std::uint32_t B_AX_APP_PLCP_HDR_RPT = 0x00000008u;
+[[maybe_unused]] inline constexpr std::uint32_t B_AX_A_BC = 0x00000004u;
+[[maybe_unused]] inline constexpr std::uint32_t B_AX_A_BCN_CHK_EN = 0x00000080u;
+[[maybe_unused]] inline constexpr std::uint32_t B_AX_A_CRC32_ERR = 0x00000800u;
+[[maybe_unused]] inline constexpr std::uint32_t B_AX_A_FTM_REQ = 0x00004000u;
+[[maybe_unused]] inline constexpr std::uint32_t B_AX_A_MC = 0x00000008u;
+[[maybe_unused]] inline constexpr std::uint32_t B_AX_A_PWR_MGNT = 0x00000400u;
+[[maybe_unused]] inline constexpr std::uint32_t B_AX_CHECK_CCK_EN = 0x00000001u;
+[[maybe_unused]] inline constexpr std::uint32_t B_AX_FWD_PPDU_STAT_MASK = 0x00000003u;
+[[maybe_unused]] inline constexpr std::uint32_t B_AX_HDR_RX_STOP = 0x00000001u;
+[[maybe_unused]] inline constexpr std::uint32_t B_AX_PPDU_STAT_RPT_CRC32 = 0x00000020u;
+[[maybe_unused]] inline constexpr std::uint32_t B_AX_PPDU_STAT_RPT_EN = 0x00000001u;
+[[maybe_unused]] inline constexpr std::uint32_t B_AX_RTS_LIMIT_IN_OFDM6 = 0x00000002u;
+[[maybe_unused]] inline constexpr std::uint32_t B_AX_SNIFFER_MODE = 0x00000001u;
+[[maybe_unused]] inline constexpr std::uint32_t B_AX_WMAC_RFMOD_MASK = 0x00000003u;
+[[maybe_unused]] inline constexpr std::uint32_t B_BANDEDGE_EN = 0x40000000u;
 [[maybe_unused]] inline constexpr std::uint32_t B_CFO_TRK_MSK = 0x00007c00u;
+[[maybe_unused]] inline constexpr std::uint32_t B_CHBW_MOD_PRICH = 0x00000f00u;
+[[maybe_unused]] inline constexpr std::uint32_t B_CHBW_MOD_SBW = 0x00003000u;
+[[maybe_unused]] inline constexpr std::uint32_t B_CH_IDX_SEG0 = 0x00ff0000u;
+[[maybe_unused]] inline constexpr std::uint32_t B_FC0_BW_INV = 0x0000007fu;
+[[maybe_unused]] inline constexpr std::uint32_t B_FC0_BW_SET = 0xc0000000u;
 [[maybe_unused]] inline constexpr std::uint32_t B_MAC_SEL_MOD = 0x0000001cu;
 [[maybe_unused]] inline constexpr std::uint32_t B_NDP_RU_BRK = 0x00000001u;
 [[maybe_unused]] inline constexpr std::uint32_t B_P0_EN_SOUND_WO_NDP = 0x00000002u;
+[[maybe_unused]] inline constexpr std::uint32_t B_P0_NBIIDX_NOTCH_EN = 0x00001000u;
+[[maybe_unused]] inline constexpr std::uint32_t B_P0_NBIIDX_VAL = 0x00000fffu;
 [[maybe_unused]] inline constexpr std::uint32_t B_P0_RSTB_WATCH_DOG = 0x00000001u;
 [[maybe_unused]] inline constexpr std::uint32_t B_P0_TSSI_TRK_EN = 0x40000000u;
 [[maybe_unused]] inline constexpr std::uint32_t B_P0_TXPW_RSTB_MANON = 0x40000000u;
 [[maybe_unused]] inline constexpr std::uint32_t B_P1_EN_SOUND_WO_NDP = 0x00000002u;
+[[maybe_unused]] inline constexpr std::uint32_t B_P1_MODE_SEL = 0xc0000000u;
+[[maybe_unused]] inline constexpr std::uint32_t B_P1_NBIIDX_NOTCH_EN = 0x00001000u;
+[[maybe_unused]] inline constexpr std::uint32_t B_P1_NBIIDX_VAL = 0x00000fffu;
 [[maybe_unused]] inline constexpr std::uint32_t B_P1_TSSI_TRK_EN = 0x40000000u;
 [[maybe_unused]] inline constexpr std::uint32_t B_P1_TXPW_RSTB_MANON = 0x40000000u;
+[[maybe_unused]] inline constexpr std::uint32_t B_PATH0_TIA_ERR_G1_SEL = 0xc0000000u;
 [[maybe_unused]] inline constexpr std::uint32_t B_RSTB_ASYNC_ALL = 0x00000002u;
+[[maybe_unused]] inline constexpr std::uint32_t B_RXCCA_DIS = 0x80000000u;
+[[maybe_unused]] inline constexpr std::uint32_t B_RXSCOBC_TH = 0x0007ffffu;
+[[maybe_unused]] inline constexpr std::uint32_t B_RXSCOCCK_TH = 0x0007ffffu;
+[[maybe_unused]] inline constexpr std::uint32_t B_RXSC_EN = 0x00000001u;
+[[maybe_unused]] inline constexpr std::uint32_t B_SEG0CSI_EN = 0x00800000u;
+[[maybe_unused]] inline constexpr std::uint32_t B_SEG0CSI_IDX = 0x000007ffu;
 [[maybe_unused]] inline constexpr std::uint32_t B_SPOOF_ASYNC_RST = 0x00008000u;
 [[maybe_unused]] inline constexpr std::uint32_t B_STS_PARSING_TIME = 0x000f0000u;
+[[maybe_unused]] inline constexpr std::uint32_t B_TXFIR_C01 = 0x00ffffffu;
+[[maybe_unused]] inline constexpr std::uint32_t B_TXFIR_C23 = 0x00ffffffu;
+[[maybe_unused]] inline constexpr std::uint32_t B_TXFIR_C45 = 0x00ffffffu;
+[[maybe_unused]] inline constexpr std::uint32_t B_TXFIR_C67 = 0x00ffffffu;
+[[maybe_unused]] inline constexpr std::uint32_t B_TXFIR_C89 = 0x00ffffffu;
+[[maybe_unused]] inline constexpr std::uint32_t B_TXFIR_CAB = 0x00ffffffu;
+[[maybe_unused]] inline constexpr std::uint32_t B_TXFIR_CCD = 0x00ffffffu;
+[[maybe_unused]] inline constexpr std::uint32_t B_TXFIR_CEF = 0x00ffffffu;
 [[maybe_unused]] inline constexpr std::uint32_t RR_BIASA = 0x00000060u;
 [[maybe_unused]] inline constexpr std::uint32_t RR_BIASA_TXA = 0x000f0000u;
 [[maybe_unused]] inline constexpr std::uint32_t RR_BIASA_TXG = 0x0000f000u;
+[[maybe_unused]] inline constexpr std::uint32_t RR_CFGCH = 0x00000018u;
 [[maybe_unused]] inline constexpr std::uint32_t RR_TM2 = 0x00000043u;
 [[maybe_unused]] inline constexpr std::uint32_t RR_TM2_OFF = 0x000f0000u;
+[[maybe_unused]] inline constexpr std::uint32_t RTW89_PRPT_DEST_HOST = 0x00000001u;
+[[maybe_unused]] inline constexpr std::uint32_t R_2P4G_BAND = 0x00004970u;
+[[maybe_unused]] inline constexpr std::uint32_t R_AX_HW_RPT_FWD = 0x00009c18u;
+[[maybe_unused]] inline constexpr std::uint32_t R_AX_PPDU_STAT = 0x0000ce40u;
 [[maybe_unused]] inline constexpr std::uint32_t R_AX_PWR_COEXT_CTRL = 0x0000d220u;
 [[maybe_unused]] inline constexpr std::uint32_t R_AX_PWR_MACID_LMT_TABLE0 = 0x0000d36cu;
 [[maybe_unused]] inline constexpr std::uint32_t R_AX_PWR_MACID_LMT_TABLE127 = 0x0000d568u;
 [[maybe_unused]] inline constexpr std::uint32_t R_AX_PWR_RATE_CTRL = 0x0000d200u;
 [[maybe_unused]] inline constexpr std::uint32_t R_AX_PWR_UL_CTRL0 = 0x0000d240u;
 [[maybe_unused]] inline constexpr std::uint32_t R_AX_PWR_UL_CTRL2 = 0x0000d248u;
+[[maybe_unused]] inline constexpr std::uint32_t R_AX_RX_FLTR_OPT = 0x0000ce20u;
+[[maybe_unused]] inline constexpr std::uint32_t R_AX_RX_FUNCTION_STOP = 0x00008920u;
 [[maybe_unused]] inline constexpr std::uint32_t R_AX_TXRATE_CHK = 0x0000c628u;
 [[maybe_unused]] inline constexpr std::uint32_t R_AX_TX_SUB_CARRIER_VALUE = 0x0000c088u;
 [[maybe_unused]] inline constexpr std::uint32_t R_AX_WMAC_RFMOD = 0x0000c010u;
+[[maybe_unused]] inline constexpr std::uint32_t R_BANDEDGE = 0x00004498u;
 [[maybe_unused]] inline constexpr std::uint32_t R_BRK_ASYNC_RST_EN_1 = 0x00000dc0u;
 [[maybe_unused]] inline constexpr std::uint32_t R_BRK_ASYNC_RST_EN_2 = 0x00000dc4u;
 [[maybe_unused]] inline constexpr std::uint32_t R_BRK_ASYNC_RST_EN_3 = 0x00000dc8u;
 [[maybe_unused]] inline constexpr std::uint32_t R_CFO_TRK0 = 0x00004404u;
 [[maybe_unused]] inline constexpr std::uint32_t R_CFO_TRK1 = 0x0000440cu;
+[[maybe_unused]] inline constexpr std::uint32_t R_CHBW_MOD = 0x00004978u;
+[[maybe_unused]] inline constexpr std::uint32_t R_FC0_BW = 0x00004974u;
 [[maybe_unused]] inline constexpr std::uint32_t R_GNT_BT_WGT_EN = 0x00000c6cu;
 [[maybe_unused]] inline constexpr std::uint32_t R_IOQ_IQK_DPK = 0x00000c60u;
+[[maybe_unused]] inline constexpr std::uint32_t R_MAC_PIN_SEL = 0x00000734u;
 [[maybe_unused]] inline constexpr std::uint32_t R_MAC_SEL = 0x000009a4u;
 [[maybe_unused]] inline constexpr std::uint32_t R_NCTL_CFG = 0x00008000u;
 [[maybe_unused]] inline constexpr std::uint32_t R_NCTL_RW = 0x00008080u;
 [[maybe_unused]] inline constexpr std::uint32_t R_NDP_BRK0 = 0x00000da0u;
 [[maybe_unused]] inline constexpr std::uint32_t R_NDP_BRK1 = 0x00000da4u;
 [[maybe_unused]] inline constexpr std::uint32_t R_P0_EN_SOUND_WO_NDP = 0x00000d7cu;
+[[maybe_unused]] inline constexpr std::uint32_t R_P0_NBIIDX = 0x0000469cu;
 [[maybe_unused]] inline constexpr std::uint32_t R_P0_PATH_RST = 0x000058acu;
 [[maybe_unused]] inline constexpr std::uint32_t R_P0_TSSI_TRK = 0x00005818u;
 [[maybe_unused]] inline constexpr std::uint32_t R_P0_TXPW_RSTB = 0x000058dcu;
 [[maybe_unused]] inline constexpr std::uint32_t R_P1_EN_SOUND_WO_NDP = 0x00002d7cu;
+[[maybe_unused]] inline constexpr std::uint32_t R_P1_MODE = 0x00004718u;
+[[maybe_unused]] inline constexpr std::uint32_t R_P1_NBIIDX = 0x00004770u;
 [[maybe_unused]] inline constexpr std::uint32_t R_P1_PATH_RST = 0x000078acu;
 [[maybe_unused]] inline constexpr std::uint32_t R_P1_TSSI_TRK = 0x00007818u;
 [[maybe_unused]] inline constexpr std::uint32_t R_P1_TXPW_RSTB = 0x000078dcu;
+[[maybe_unused]] inline constexpr std::uint32_t R_PATH0_TIA_ERR_G1 = 0x00004644u;
 [[maybe_unused]] inline constexpr std::uint32_t R_PLCP_HISTOGRAM = 0x00000738u;
 [[maybe_unused]] inline constexpr std::uint32_t R_RSTB_ASYNC = 0x00000704u;
 [[maybe_unused]] inline constexpr std::uint32_t R_RSTB_WATCH_DOG = 0x0000000cu;
+[[maybe_unused]] inline constexpr std::uint32_t R_RXCCA = 0x00002344u;
+[[maybe_unused]] inline constexpr std::uint32_t R_RXSC = 0x0000237cu;
+[[maybe_unused]] inline constexpr std::uint32_t R_RXSCOBC = 0x000023b0u;
+[[maybe_unused]] inline constexpr std::uint32_t R_RXSCOCCK = 0x000023b4u;
+[[maybe_unused]] inline constexpr std::uint32_t R_SEG0CSI = 0x000042acu;
+[[maybe_unused]] inline constexpr std::uint32_t R_SEG0CSI_EN = 0x000042c4u;
 [[maybe_unused]] inline constexpr std::uint32_t R_SPOOF_ASYNC_RST = 0x00000d84u;
+[[maybe_unused]] inline constexpr std::uint32_t R_TXFIR0 = 0x00002300u;
+[[maybe_unused]] inline constexpr std::uint32_t R_TXFIR2 = 0x00002304u;
+[[maybe_unused]] inline constexpr std::uint32_t R_TXFIR4 = 0x00002308u;
+[[maybe_unused]] inline constexpr std::uint32_t R_TXFIR6 = 0x0000230cu;
+[[maybe_unused]] inline constexpr std::uint32_t R_TXFIR8 = 0x00002310u;
+[[maybe_unused]] inline constexpr std::uint32_t R_TXFIRA = 0x00002314u;
+[[maybe_unused]] inline constexpr std::uint32_t R_TXFIRC = 0x00002318u;
+[[maybe_unused]] inline constexpr std::uint32_t R_TXFIRE = 0x0000231cu;
+[[maybe_unused]] inline constexpr std::uint32_t R_UPD_P0 = 0x00000000u;
+[[maybe_unused]] inline constexpr std::uint32_t B_UPD_P0_EN = 0x80000000u;
+[[maybe_unused]] inline constexpr std::uint32_t R_ADC_FIFO = 0x000020fcu;
+[[maybe_unused]] inline constexpr std::uint32_t B_ADC_FIFO_RST = 0xff000000u;
 } // namespace phyreg
 
 // MAC-level BB/RF enable registers (same block used by rtw89_mac_*_bb_rf).
@@ -273,6 +349,9 @@ struct Rtw8852aPhy::Impl {
   bool preinit_rf_nctl(std::string& error);
   bool txpwr_ref(std::string& error);
   bool power_trim(std::string& error);
+  bool ppdu_status(bool enable, std::string& error);
+  bool set_channel_2g20(std::uint8_t channel, std::string& error);
+  bool configure_monitor_rx(bool enable, std::string& error);
 };
 
 bool Rtw8852aPhy::Impl::rd32(std::uint32_t address, std::uint32_t& value,
@@ -962,6 +1041,309 @@ bool Rtw8852aPhy::Impl::power_trim(std::string& error) {
   return true;
 }
 
+bool Rtw8852aPhy::Impl::ppdu_status(bool enable, std::string& error) {
+  // mac.c:6372-6394 rtw89_mac_cfg_ppdu_status_ax(MAC0).  R_AX_PPDU_STAT and
+  // R_AX_HW_RPT_FWD are direct MAC registers (rtw89_write32*, no cr_base).
+  if (!enable) {
+    return mac_clr32(phyreg::R_AX_PPDU_STAT, phyreg::B_AX_PPDU_STAT_RPT_EN, error,
+                     "PPDU status disable");
+  }
+  constexpr std::uint32_t kPpduRpt = phyreg::B_AX_PPDU_STAT_RPT_EN |
+      phyreg::B_AX_APP_MAC_INFO_RPT | phyreg::B_AX_APP_PLCP_HDR_RPT |
+      phyreg::B_AX_PPDU_STAT_RPT_CRC32;
+  if (!mac_wr32(phyreg::R_AX_PPDU_STAT, kPpduRpt, error, "PPDU status enable") ||
+      !mac_mask32(phyreg::R_AX_HW_RPT_FWD, phyreg::B_AX_FWD_PPDU_STAT_MASK,
+                  phyreg::RTW89_PRPT_DEST_HOST, error, "PPDU status forward to host"))
+    return false;
+  return true;
+}
+
+bool Rtw8852aPhy::Impl::set_channel_2g20(std::uint8_t channel, std::string& error) {
+  // rtw8852a.c:875-1380, 1390-1458, 875-912.  Only the 2.4 GHz 20 MHz path is
+  // implemented for the first RX milestone; no scheduler traffic exists yet,
+  // so stop/resume_sch_tx are intentionally omitted.  All rtw89_phy_write32*
+  // calls go through the cr_base-aware helpers above.
+  if (channel < 1 || channel > 14) {
+    error = "only 2.4 GHz channel 1..14 is implemented (requested channel " +
+            std::to_string(channel) + ")";
+    return false;
+  }
+  if (log) log("rtw8852a: set_channel enter channel=" + std::to_string(channel) + " width=20MHz");
+
+  // ---- set_channel_help(enter=true) ----
+  if (!ppdu_status(false, error)) {
+    error = "channel enter PPDU status disable: " + error;
+    return false;
+  }
+  // rtw8852a_dfs_en(false): R_UPD_P0 is BB logical 0, physical 0x10000.
+  if (!mask32(phyreg::R_UPD_P0, phyreg::B_UPD_P0_EN, 0, error,
+              "channel enter DFS disable")) {
+    return false;
+  }
+  // rtw8852a_tssi_cont_en_phyidx(false): hold both paths in manual mode.
+  for (const std::uint32_t address : {phyreg::R_P0_TXPW_RSTB, phyreg::R_P0_TSSI_TRK,
+                                      phyreg::R_P1_TXPW_RSTB, phyreg::R_P1_TSSI_TRK}) {
+    if (!mask32(address, phyreg::B_P0_TXPW_RSTB_MANON, 1, error,
+                "channel enter TSSI/TXPW continuous disable")) {
+      return false;
+    }
+  }
+  // rtw8852a_adc_en(false): reset ADC FIFO (four high bits all set).
+  if (!mask32(phyreg::R_ADC_FIFO, phyreg::B_ADC_FIFO_RST, 0xf, error,
+              "channel enter ADC reset")) {
+    return false;
+  }
+  std::this_thread::sleep_for(40ms); // Linux fsleep(40)
+  if (!mask32(phyreg::R_RSTB_ASYNC, phyreg::B_RSTB_ASYNC_ALL, 0, error,
+              "channel enter BB reset assert")) {
+    return false;
+  }
+
+  // ---- rtw8852a_set_channel_mac: 2.4G 20MHz ----
+  // rtw89_write8_clr(R_AX_WMAC_RFMOD, RFMOD_MASK=0x3).
+  if (!clr8(phyreg::R_AX_WMAC_RFMOD,
+            static_cast<std::uint8_t>(phyreg::B_AX_WMAC_RFMOD_MASK), error,
+            "channel MAC RFMOD 20MHz") ||
+      !mac_wr32(phyreg::R_AX_TX_SUB_CARRIER_VALUE, 0, error,
+                "channel MAC TX subcarrier 20MHz") ||
+      !clr8(phyreg::R_AX_TXRATE_CHK,
+            static_cast<std::uint8_t>(phyreg::B_AX_CHECK_CCK_EN |
+                                      phyreg::B_AX_RTS_LIMIT_IN_OFDM6),
+            error, "channel MAC CCK rate check")) {
+    return false;
+  }
+
+  // ---- rtw8852a_set_channel_bb ----
+  constexpr std::array<std::uint32_t, 14> kBarker{
+      0x1cfea, 0x1d0e1, 0x1d1d7, 0x1d2cd, 0x1d3c3, 0x1d4b9, 0x1d5b0,
+      0x1d6a6, 0x1d79c, 0x1d892, 0x1d988, 0x1da7f, 0x1db75, 0x1ddc4};
+  constexpr std::array<std::uint32_t, 14> kCck{
+      0x27de3, 0x27f35, 0x28088, 0x281da, 0x2832d, 0x2847f, 0x285d2,
+      0x28724, 0x28877, 0x289c9, 0x28b1c, 0x28c6e, 0x28dc1, 0x290ed};
+  // rtw8852a_ctrl_sco_cck for BW20: ch_element = central_ch - 1.
+  const std::uint8_t ch_element = static_cast<std::uint8_t>(channel - 1);
+  if (!mask32(phyreg::R_RXSCOBC, phyreg::B_RXSCOBC_TH, kBarker[ch_element], error,
+              "channel SCO barker threshold") ||
+      !mask32(phyreg::R_RXSCOCCK, phyreg::B_RXSCOCCK_TH, kCck[ch_element], error,
+              "channel SCO CCK threshold")) {
+    return false;
+  }
+
+  // rtw8852a_ctrl_ch: RF RR_CFGCH(0x18) on A and B, clear bits0x303ff then
+  // program central channel.  For channel <=14 no BAND0/BAND1 bits are added.
+  for (std::uint8_t path = 0; path < 2; ++path) {
+    std::uint32_t val = 0;
+    if (!rf_read(path, phyreg::RR_CFGCH, val, error)) {
+      error = "channel RF_CFGCH read path " + std::to_string(path) + ": " + error;
+      return false;
+    }
+    val &= ~0x000303ffu;
+    val |= channel;
+    if (channel > 14) val |= (1u << 16) | (1u << 8);
+    if (!rf_write(path, phyreg::RR_CFGCH, kRfMask, val, error)) {
+      error = "channel RF_CFGCH write path " + std::to_string(path) + ": " + error;
+      return false;
+    }
+  }
+  // is_2g -> path A TIA select=1, path B P1_MODE_SEL=1; FC0_BW_INV=SCO map.
+  constexpr std::uint32_t kScoComp6 = 108; // rtw8852a_sco_mapping(6)
+  if (!mask32(phyreg::R_PATH0_TIA_ERR_G1, phyreg::B_PATH0_TIA_ERR_G1_SEL, 1, error,
+              "channel path A TIA band select") ||
+      !mask32(phyreg::R_P1_MODE, phyreg::B_P1_MODE_SEL, 1, error,
+              "channel path B mode band select") ||
+      !mask32(phyreg::R_FC0_BW, phyreg::B_FC0_BW_INV, kScoComp6, error,
+              "channel FC0 BW inverse") ||
+      !mask32(phyreg::R_BANDEDGE, phyreg::B_BANDEDGE_EN, 1, error,
+              "channel band edge enable")) {
+    return false;
+  }
+
+  // rtw8852a_ctrl_ch CCK TX FIR coefficients (non-channel-14 defaults).
+  struct TxFir {
+    std::uint32_t address;
+    std::uint32_t mask;
+    std::uint32_t value;
+  };
+  constexpr std::array<TxFir, 8> normal_fir{{
+      {phyreg::R_TXFIR0, phyreg::B_TXFIR_C01, 0x3d23ff},
+      {phyreg::R_TXFIR2, phyreg::B_TXFIR_C23, 0x29b354},
+      {phyreg::R_TXFIR4, phyreg::B_TXFIR_C45, 0x0fc1c8},
+      {phyreg::R_TXFIR6, phyreg::B_TXFIR_C67, 0xfdb053},
+      {phyreg::R_TXFIR8, phyreg::B_TXFIR_C89, 0xf86f9a},
+      {phyreg::R_TXFIRA, phyreg::B_TXFIR_CAB, 0xfaef92},
+      {phyreg::R_TXFIRC, phyreg::B_TXFIR_CCD, 0xfe5fcc},
+      {phyreg::R_TXFIRE, phyreg::B_TXFIR_CEF, 0xffdff5}}};
+  constexpr std::array<TxFir, 8> ch14_fir{{
+      {phyreg::R_TXFIR0, phyreg::B_TXFIR_C01, 0x3b13ff},
+      {phyreg::R_TXFIR2, phyreg::B_TXFIR_C23, 0x1c42de},
+      {phyreg::R_TXFIR4, phyreg::B_TXFIR_C45, 0xfdb0ad},
+      {phyreg::R_TXFIR6, phyreg::B_TXFIR_C67, 0xf60f6e},
+      {phyreg::R_TXFIR8, phyreg::B_TXFIR_C89, 0xfd8f92},
+      {phyreg::R_TXFIRA, phyreg::B_TXFIR_CAB, 0x02d011},
+      {phyreg::R_TXFIRC, phyreg::B_TXFIR_CCD, 0x01c02c},
+      {phyreg::R_TXFIRE, phyreg::B_TXFIR_CEF, 0xfff00a}}};
+  for (const auto& fir : (channel == 14 ? ch14_fir : normal_fir)) {
+    if (!mask32(fir.address, fir.mask, fir.value, error, "channel CCK TXFIR")) return false;
+  }
+
+  // rtw8852a_ctrl_bw(20MHz): FC0_BW_SET=0, CHBW_MOD_SBW=0, PRICH=0.
+  if (!mask32(phyreg::R_FC0_BW, phyreg::B_FC0_BW_SET, 0, error,
+              "channel FC0 BW set 20MHz") ||
+      !mask32(phyreg::R_CHBW_MOD, phyreg::B_CHBW_MOD_SBW, 0, error,
+              "channel CHBW SBW 20MHz") ||
+      !mask32(phyreg::R_CHBW_MOD, phyreg::B_CHBW_MOD_PRICH, 0, error,
+              "channel CHBW PRICH 20MHz")) {
+    return false;
+  }
+  // rtw8852a_bw_setting(20, A/B): ADC sel=0, WBADC sel=2, RF CFGCH bits
+  // 11:10=both set.  DBCC is false so both physical paths are tuned.
+  for (std::uint8_t path = 0; path < 2; ++path) {
+    const std::uint32_t adc_sel = path == 0 ? 0x12d0u : 0x32d0u;
+    const std::uint32_t wbadc_sel = path == 0 ? 0x12ecu : 0x32ecu;
+    if (!mask32(adc_sel, 0x6000u, 0, error, "channel BW ADC select") ||
+        !mask32(wbadc_sel, 0x0030u, 2, error, "channel BW WBADC select")) {
+      return false;
+    }
+    std::uint32_t val = 0;
+    if (!rf_read(path, phyreg::RR_CFGCH, val, error)) {
+      error = "channel BW RF_CFGCH read path " + std::to_string(path) + ": " + error;
+      return false;
+    }
+    val &= ~((1u << 11) | (1u << 10));
+    val |= (1u << 11) | (1u << 10); // BW20
+    if (!rf_write(path, phyreg::RR_CFGCH, kRfMask, val, error)) {
+      error = "channel BW RF_CFGCH write path " + std::to_string(path) + ": " + error;
+      return false;
+    }
+  }
+
+  // cck_en=true -> clear RXCCA_DIS at BB logical 0x2344 (physical0x12344).
+  if (!mask32(phyreg::R_RXCCA, phyreg::B_RXCCA_DIS, 0, error,
+              "channel 2G RXCCA enable")) {
+    return false;
+  }
+  // rtw8852a_spur_elimination: 2.4G channels take the else branch.
+  for (const std::uint32_t address : {phyreg::R_P0_NBIIDX, phyreg::R_P1_NBIIDX}) {
+    const std::uint32_t mask = address == phyreg::R_P0_NBIIDX
+                                   ? phyreg::B_P0_NBIIDX_NOTCH_EN
+                                   : phyreg::B_P1_NBIIDX_NOTCH_EN;
+    if (!mask32(address, mask, 0, error, "channel spur notch disable")) return false;
+  }
+  if (!mask32(phyreg::R_SEG0CSI_EN, phyreg::B_SEG0CSI_EN, 0, error,
+              "channel spur CSI disable") ||
+      !mask32(phyreg::R_MAC_PIN_SEL, phyreg::B_CH_IDX_SEG0, channel, error,
+              "channel MAC pin primary channel") ||
+      !mask32(phyreg::R_RSTB_ASYNC, phyreg::B_RSTB_ASYNC_ALL, 1, error,
+              "channel BB reset toggle 1") ||
+      !mask32(phyreg::R_RSTB_ASYNC, phyreg::B_RSTB_ASYNC_ALL, 0, error,
+              "channel BB reset toggle 0") ||
+      !mask32(phyreg::R_RSTB_ASYNC, phyreg::B_RSTB_ASYNC_ALL, 1, error,
+              "channel BB reset release")) {
+    return false;
+  }
+
+  // ---- set_channel_help(enter=false) ----
+  // Linux order: ppdu status restore -> ADC on -> DFS on -> TSSI/TXPW
+  // continuous on -> BB reset release -> resume scheduler (no traffic here).
+  if (!ppdu_status(true, error)) {
+    error = "channel exit PPDU status enable: " + error;
+    return false;
+  }
+  if (!mask32(phyreg::R_ADC_FIFO, phyreg::B_ADC_FIFO_RST, 0, error,
+              "channel exit ADC enable")) {
+    return false;
+  }
+  if (!mask32(phyreg::R_UPD_P0, phyreg::B_UPD_P0_EN, 1, error,
+              "channel exit DFS enable")) {
+    return false;
+  }
+  for (const std::uint32_t address : {phyreg::R_P0_TXPW_RSTB, phyreg::R_P0_TSSI_TRK,
+                                      phyreg::R_P1_TXPW_RSTB, phyreg::R_P1_TSSI_TRK}) {
+    if (!mask32(address, phyreg::B_P0_TXPW_RSTB_MANON, 0, error,
+                "channel exit TSSI continuous enable")) {
+      return false;
+    }
+  }
+  if (!mask32(phyreg::R_RSTB_ASYNC, phyreg::B_RSTB_ASYNC_ALL, 1, error,
+              "channel exit BB reset release")) {
+    return false;
+  }
+
+  // Readback summary; values are diagnostics, errors above are authoritative.
+  std::uint32_t cfa = 0, cfb = 0, fc0bw = 0, pin = 0;
+  const bool diag = rf_read(kRfPathA, phyreg::RR_CFGCH, cfa, error) &&
+                    rf_read(kRfPathB, phyreg::RR_CFGCH, cfb, error) &&
+                    rd32(phyreg::R_FC0_BW, fc0bw, error, "channel FC0_BW readback") &&
+                    rd32(phyreg::R_MAC_PIN_SEL, pin, error, "channel MAC_PIN_SEL readback");
+  if (!diag) {
+    error = "channel post-tune readback: " + error;
+    return false;
+  }
+  if (log) {
+    std::ostringstream out;
+    out << "rtw8852a: set_channel complete: channel=" << unsigned(channel)
+        << " width=20MHz primary=" << unsigned(channel)
+        << " central=" << unsigned(channel) << " RF_CFGCH_A=" << hex32(cfa)
+        << " RF_CFGCH_B=" << hex32(cfb) << " FC0_BW=" << hex32(fc0bw)
+        << " MAC_PIN_SEL=" << hex32(pin)
+        << " RFK/channel-cal skipped (next-stage risk)";
+    log(out.str());
+  }
+  return true;
+}
+
+bool Rtw8852aPhy::Impl::configure_monitor_rx(bool enable, std::string& error) {
+  // Linux AX has one R_AX_RX_FLTR_OPT (0xCE20); there is no OPT_2/OPT_3 in
+  // this snapshot.  Preserve the RMAC MPDU limit field [21:16]=23 set by
+  // rmac_init_ax.  Monitor policy mirrors the existing ND/BE translation:
+  // SNIFFER_MODE + multicast + broadcast, UID_FILTER=15 and FTM_REQ common.
+  // The normal error-drop policy is retained; management/control/data type
+  // tables already point every subtype to host (0x55555555).
+  std::uint32_t current = 0;
+  if (!mac_rd32(phyreg::R_AX_RX_FLTR_OPT, current, error, "RX_FLTR_OPT read"))
+    return false;
+  constexpr std::uint32_t kMpduLimitMask = 0x003f0000u;
+  constexpr std::uint32_t kMonitorFilter =
+      (0x0fu << 24) | phyreg::B_AX_A_FTM_REQ | phyreg::B_AX_SNIFFER_MODE |
+      phyreg::B_AX_A_MC | phyreg::B_AX_A_BC;
+  const std::uint32_t wanted =
+      (current & kMpduLimitMask) |
+      (enable ? kMonitorFilter : 0x030044beu /* DEFAULT_AX_RX_FLTR */);
+  if (enable) {
+    // Reassert all three frame-type tables to host.  AX encodes the target as
+    // alternating bits, so 0x55555555 is RX_FLTR_FRAME_TO_HOST (not 0xffffffff).
+    if (!mac_wr32(0xCE28u, 0x55555555u, error, "monitor MGNT filter to host") ||
+        !mac_wr32(0xCE24u, 0x55555555u, error, "monitor CTRL filter to host") ||
+        !mac_wr32(0xCE2Cu, 0x55555555u, error, "monitor DATA filter to host")) {
+      return false;
+    }
+  }
+  if (!mac_wr32(phyreg::R_AX_RX_FLTR_OPT, wanted, error, "RX_FLTR_OPT monitor config") ||
+      !mac_clr32(phyreg::R_AX_RX_FUNCTION_STOP, phyreg::B_AX_HDR_RX_STOP, error,
+                 "RX HDR stop clear")) {
+    return false;
+  }
+  if (!ppdu_status(enable, error)) return false;
+  std::uint32_t readback = 0, ppdu = 0, hw_fwd = 0;
+  if (!mac_rd32(phyreg::R_AX_RX_FLTR_OPT, readback, error, "RX_FLTR_OPT readback") ||
+      !mac_rd32(phyreg::R_AX_PPDU_STAT, ppdu, error, "PPDU_STAT readback") ||
+      !mac_rd32(phyreg::R_AX_HW_RPT_FWD, hw_fwd, error, "HW_RPT_FWD readback")) return false;
+  if (log) {
+    std::ostringstream out;
+    out << "rtw8852a: monitor RX " << (enable ? "enabled" : "restored default")
+        << ": RX_FLTR_OPT=0x" << std::hex << readback << " (sniffer="
+        << ((readback & phyreg::B_AX_SNIFFER_MODE) ? 1 : 0)
+        << " MC=" << ((readback & phyreg::B_AX_A_MC) ? 1 : 0)
+        << " BC=" << ((readback & phyreg::B_AX_A_BC) ? 1 : 0)
+        << " FTM_REQ=" << ((readback & phyreg::B_AX_A_FTM_REQ) ? 1 : 0)
+        << " MPDU_MAX_FIELD=" << ((readback & kMpduLimitMask) >> 16)
+        << ") PPDU_STAT=0x" << ppdu << " HW_RPT_FWD=0x"
+        << hw_fwd << std::dec;
+    log(out.str());
+  }
+  return true;
+}
+
 Rtw8852aPhy::Rtw8852aPhy(Rtw89Proxy& proxy, Rtw8852aDma& dma, std::uint8_t cv,
                          const PhycapFields& trims, std::uint8_t first_h2c_seq)
     : impl_(std::make_unique<Impl>(proxy, dma, cv, trims, first_h2c_seq)) {}
@@ -1231,6 +1613,30 @@ bool Rtw8852aPhy::read_rf_register(std::uint8_t path, std::uint32_t address,
     return false;
   }
   return impl_->rf_read(path, address, value, error);
+}
+
+bool Rtw8852aPhy::set_channel(std::uint8_t channel, std::uint8_t width_mhz,
+                              std::string& error) {
+  if (!impl_ || !initialized_) {
+    error = "RTL8852AE channel tune requires a completed PHY initialization";
+    return false;
+  }
+  if (width_mhz != 20) {
+    error = "only 20 MHz channel width is implemented (requested " +
+            std::to_string(width_mhz) + " MHz)";
+    return false;
+  }
+  error.clear();
+  return impl_->set_channel_2g20(channel, error);
+}
+
+bool Rtw8852aPhy::configure_monitor_rx(bool enable, std::string& error) {
+  if (!impl_ || !initialized_) {
+    error = "RTL8852AE monitor RX configuration requires PHY initialization";
+    return false;
+  }
+  error.clear();
+  return impl_->configure_monitor_rx(enable, error);
 }
 
 bool Rtw8852aPhy::write_rf_register(std::uint8_t path, std::uint32_t address,

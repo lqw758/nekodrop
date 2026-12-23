@@ -21,6 +21,7 @@
 #include <sstream>
 #include <span>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace rtw89::ax {
@@ -208,9 +209,12 @@ constexpr std::uint32_t kRaxWdtStatus = 0x0044;     // reg.h:11156
 constexpr std::uint32_t kFsWdtInt = 1u << 8;        // reg.h:11157
 constexpr std::uint32_t kFsWdtIntMsk = 1u << 0;     // reg.h:11158
 
-constexpr std::size_t kDmaPoolPages = 224;
-static_assert(kRxBufferBytes == DmaPool::kPageBytes,
-              "M2 RX buffers are one physical page");
+// One descriptor page, 64 one-page TX buffers, 64 three-page RX buffers and
+// 64 one-page RPQ buffers = 321 pages; reserve some headroom for run fitting.
+constexpr std::size_t kDmaPoolPages = 384;
+static_assert(kRxBufferBytes > DmaPool::kPageBytes &&
+                  kRxBufferBytes <= 3 * DmaPool::kPageBytes,
+              "AX full RX buffers occupy three contiguous 4 KiB pages");
 
 // ---------------------------------------------------------------------------
 // 24-byte descriptor vectors (compile-time checks, independent of Windows).
@@ -298,6 +302,7 @@ struct Rtw8852aDma::Impl {
   std::uint64_t malformed_rx = 0;
   std::uint64_t rpq_seen = 0;
   std::vector<std::vector<std::uint8_t>> c2h_reports;
+  std::vector<Rtw8852aRawRxBuffer> raw_rx_buffers;
 
   bool read32(std::uint32_t address, std::uint32_t& value, std::string& error,
               const char* name);
@@ -641,7 +646,9 @@ bool Rtw8852aDma::Impl::allocate_dma(std::string& error) {
   rxq_descriptors = pool->alloc(kDmaRingSize * sizeof(AxRxBd), 256);
   rpq_descriptors = pool->alloc(kDmaRingSize * sizeof(AxRxBd), 256);
   for (auto& buffer : tx_buffers) buffer = pool->alloc_page();
-  for (auto& buffer : rxq_buffers) buffer = pool->alloc_page();
+  // rtw89_pci_alloc_rx_ring allocates buf_sz=RTW89_PCI_RX_BUF_SIZE (11498)
+  // contiguous bytes for each RXQ entry.  RPQ release records stay one page.
+  for (auto& buffer : rxq_buffers) buffer = pool->alloc(kRxBufferBytes, 256);
   for (auto& buffer : rpq_buffers) buffer = pool->alloc_page();
   pool->trim();
   if (!tx_descriptors || !rxq_descriptors || !rpq_descriptors) {
@@ -939,6 +946,21 @@ bool Rtw8852aDma::Impl::pump_rx(std::string& error) {
     const std::uint32_t rxd_len = long_rxd ? 32u : 16u;
     const std::uint32_t payload_offset = 4u + shift * 2u + drv_info * 8u + rxd_len;
     ++rxq_seen;
+    // Capture every non-C2H receive segment (WiFi data/management or PHY
+    // status reports) before the host index is returned.  The new AX RX
+    // parser owns descriptor interpretation/reassembly; it receives a copy of
+    // raw[4..len], which begins at rxd->dword0.  Linux AX keeps shift=0, but
+    // the raw descriptor is preserved so the parser can follow that rule.
+    // Only a complete FS+LS C2H is consumed by the firmware report path.
+    // A continuation segment (!FS) has payload, not an RXD, at raw+4; copy it
+    // verbatim so the AX reassembler can append it to the pending MPDU.
+    const bool is_c2h_segment = fs && ls && rpkt_type == 10u;
+    if (!is_c2h_segment && len >= 4 && len <= buffer.size) {
+      Rtw8852aRawRxBuffer captured;
+      captured.rx_info = info;
+      captured.data.assign(raw + 4, raw + len);
+      raw_rx_buffers.push_back(std::move(captured));
+    }
     if (!fs || !ls) {
       ++malformed_rx;
       if (malformed_rx <= 4) {
@@ -1238,6 +1260,13 @@ std::vector<std::vector<std::uint8_t>> Rtw8852aDma::take_c2h_reports() {
   std::vector<std::vector<std::uint8_t>> reports;
   reports.swap(impl_->c2h_reports);
   return reports;
+}
+
+std::vector<Rtw8852aRawRxBuffer> Rtw8852aDma::take_raw_rx_buffers() {
+  if (!impl_) return {};
+  std::vector<Rtw8852aRawRxBuffer> buffers;
+  buffers.swap(impl_->raw_rx_buffers);
+  return buffers;
 }
 
 bool Rtw8852aDma::stop(std::string& error,

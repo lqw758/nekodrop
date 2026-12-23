@@ -61,6 +61,17 @@ class Rtw8852aPhy {
                          std::uint32_t mask, std::uint32_t data,
                          std::string& error);
 
+  // M5 channel tune.  This milestone implements the 2.4 GHz 20 MHz case
+  // (channel 1..14), following rtw8852a_set_channel_mac/bb and the
+  // enter/exit helpers.  RFK/channel calibration is intentionally separate.
+  bool set_channel(std::uint8_t channel, std::uint8_t width_mhz,
+                   std::string& error);
+
+  // Accept-all monitor receive policy: AX RX_FLTR_OPT sniffer+group addresses,
+  // management/control/data to host, clear HDR_RX_STOP, enable PPDU status
+  // reporting to host.  enable=false restores DEFAULT_AX_RX_FLTR.
+  bool configure_monitor_rx(bool enable, std::string& error);
+
   [[nodiscard]] std::string describe_status() const;
 
  private:
