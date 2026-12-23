@@ -36,8 +36,11 @@ class Rtw8852aPhy {
   // is the next firmware-session-wide generic H2C sequence number: the probe's
   // MAC stage consumed seq 0 (set_ofld) and seq 1 (optional default CMAC), so
   // it passes 2.  RF table pages continue that one sequence.
+  // xtal_cap is state.efuse.xtal_k (Linux efuse->xtal_cap, 7-bit crystal
+  // trim); the default retains compatibility for unit/runtime callers.
   Rtw8852aPhy(Rtw89Proxy& proxy, Rtw8852aDma& dma, std::uint8_t cv,
-              const PhycapFields& trims, std::uint8_t first_h2c_seq);
+              const PhycapFields& trims, std::uint8_t first_h2c_seq,
+              std::uint8_t xtal_cap = 0x4a);
   ~Rtw8852aPhy();
   Rtw8852aPhy(const Rtw8852aPhy&) = delete;
   Rtw8852aPhy& operator=(const Rtw8852aPhy&) = delete;

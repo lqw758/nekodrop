@@ -265,13 +265,16 @@ static_assert(kTxpwrRefZero == 0x02b27000u);
 
 struct Rtw8852aPhy::Impl {
   Impl(Rtw89Proxy& proxy_, Rtw8852aDma& dma_, std::uint8_t cv_,
-       const PhycapFields& trims_, std::uint8_t first_h2c_seq)
-      : proxy(proxy_), dma(dma_), cv(cv_), trims(trims_), h2c_seq(first_h2c_seq) {}
+       const PhycapFields& trims_, std::uint8_t first_h2c_seq,
+       std::uint8_t xtal_cap_)
+      : proxy(proxy_), dma(dma_), cv(cv_), trims(trims_),
+        xtal_cap(xtal_cap_), h2c_seq(first_h2c_seq) {}
 
   Rtw89Proxy& proxy;
   Rtw8852aDma& dma;
   std::uint8_t cv = 0;
   PhycapFields trims;
+  std::uint8_t xtal_cap = 0x4a;
   std::function<void(const std::string&)> log;
   std::uint8_t h2c_seq = 0;
   std::uint64_t h2c_sent = 0;
@@ -354,6 +357,9 @@ struct Rtw8852aPhy::Impl {
   bool set_channel_2g20(std::uint8_t channel, std::string& error);
   bool configure_monitor_rx(bool enable, std::string& error);
   bool txpwr_apply_2g20(std::uint8_t channel, std::string& error);
+  bool dm_init_minimal(std::string& error);
+  bool dm_cfo_init(std::string& error);
+  bool dm_edcca_init(std::string& error);
 };
 
 bool Rtw8852aPhy::Impl::rd32(std::uint32_t address, std::uint32_t& value,
@@ -1355,6 +1361,89 @@ bool Rtw8852aPhy::Impl::configure_monitor_rx(bool enable, std::string& error) {
   return true;
 }
 
+bool Rtw8852aPhy::Impl::dm_cfo_init(std::string& error) {
+  // rtw89_phy_cfo_init -> crystal cap from efuse xtal_k, then dcfo_comp_init.
+  // RTL8852A cfo_hw_comp=false: R_DCFO=1 and clear PWR_UL_CFO in MAC UL_CTRL2.
+  constexpr std::uint32_t kXtalOnCtrl0 = 0x0280;
+  constexpr std::uint32_t kXtalScXoMask = 0x00fe0000; // bits23:17
+  constexpr std::uint32_t kXtalScXiMask = 0x0001fc00; // bits16:10
+  constexpr std::uint32_t kDcfoOpt = 0x4494;          // + cr_base
+  constexpr std::uint32_t kDcfoWeight = 0x4490;
+  constexpr std::uint32_t kDcfo = 0x4264;
+  constexpr std::uint32_t kPwrUlCtrl2 = 0xD248;
+  std::uint32_t before_xtal = 0, before_opt = 0, before_weight = 0, before_dcfo = 0, before_ul = 0;
+  if (!mac_rd32(kXtalOnCtrl0, before_xtal, error, "CFO pre XTAL_ON_CTRL0")) return false;
+  if (!rd32(kDcfoOpt, before_opt, error, "CFO pre DCFO_OPT")) return false;
+  if (!rd32(kDcfoWeight, before_weight, error, "CFO pre DCFO_WEIGHT")) return false;
+  if (!rd32(kDcfo, before_dcfo, error, "CFO pre DCFO")) return false;
+  if (!mac_rd32(kPwrUlCtrl2, before_ul, error, "CFO pre PWR_UL_CTRL2")) return false;
+  const std::uint8_t cap = static_cast<std::uint8_t>(xtal_cap & 0x7fu);
+  if (!mac_mask32(kXtalOnCtrl0, kXtalScXoMask, cap, error, "CFO crystal cap XO")) return false;
+  if (!mac_mask32(kXtalOnCtrl0, kXtalScXiMask, cap, error, "CFO crystal cap XI")) return false;
+  // rtw89_dcfo_comp_init: valid seg0=1 (bit29), weighting=8 (bits27:24),
+  // then AX non-HW-comp path R_DCFO=1 and clear AX_PWR_UL_CTRL2[2:0].
+  if (!mask32(kDcfoOpt, 1u << 29, 1, error, "CFO DCFO_OPT valid_0")) return false;
+  if (!mask32(kDcfoWeight, 0x0f000000u, 8, error, "CFO DCFO_WEIGHT")) return false;
+  if (!mask32(kDcfo, 0x000000ffu, 1, error, "CFO DCFO enable")) return false;
+  if (!mac_mask32(kPwrUlCtrl2, 0x00000007u, 0, error, "CFO clear PWR_UL_CTRL2")) return false;
+  std::uint32_t after_xtal = 0, after_opt = 0, after_weight = 0, after_dcfo = 0, after_ul = 0;
+  if (!mac_rd32(kXtalOnCtrl0, after_xtal, error, "CFO post XTAL_ON_CTRL0")) return false;
+  if (!rd32(kDcfoOpt, after_opt, error, "CFO post DCFO_OPT")) return false;
+  if (!rd32(kDcfoWeight, after_weight, error, "CFO post DCFO_WEIGHT")) return false;
+  if (!rd32(kDcfo, after_dcfo, error, "CFO post DCFO")) return false;
+  if (!mac_rd32(kPwrUlCtrl2, after_ul, error, "CFO post PWR_UL_CTRL2")) return false;
+  if (log) {
+    std::ostringstream out;
+    out << "rtw8852a: DM cfo_init (Linux rtw89_phy_cfo_init minimal): efuse_xtal_cap="
+        << hex32(cap) << " XTAL_ON_CTRL0[0280] pre=" << hex32(before_xtal)
+        << " post=" << hex32(after_xtal) << " (XO cap=" << unsigned((after_xtal & kXtalScXoMask) >> 17)
+        << " XI cap=" << unsigned((after_xtal & kXtalScXiMask) >> 10) << ')'
+        << " DCFO_OPT[14494] " << hex32(before_opt) << "->" << hex32(after_opt)
+        << " DCFO_WEIGHT[14490] " << hex32(before_weight) << "->" << hex32(after_weight)
+        << " DCFO[14264] " << hex32(before_dcfo) << "->" << hex32(after_dcfo)
+        << " PWR_UL_CTRL2[D248] " << hex32(before_ul) << "->" << hex32(after_ul);
+    log(out.str());
+  }
+  return true;
+}
+
+bool Rtw8852aPhy::Impl::dm_edcca_init(std::string& error) {
+  // rtw89_phy_edcca_init for AX 8852A: the non-8922 branch is one write,
+  // rtw8852a_edcca_regs.tx_collision_t2r_st=R_TX_COLLISION_T2R_ST (logical
+  // 0x0C70, cr_base applies), B_TX_COLLISION_T2R_ST_M bits25:20 = 0x29.
+  constexpr std::uint32_t kTxCollisionT2rSt = 0x0C70;
+  constexpr std::uint32_t kMask = 0x03f00000u;
+  std::uint32_t before = 0, after = 0;
+  if (!rd32(kTxCollisionT2rSt, before, error, "EDCCA pre TX_COLLISION_T2R_ST")) return false;
+  if (!mask32(kTxCollisionT2rSt, kMask, 0x29, error, "EDCCA tx_collision_t2r_st=0x29")) return false;
+  if (!rd32(kTxCollisionT2rSt, after, error, "EDCCA post TX_COLLISION_T2R_ST")) return false;
+  if (log) {
+    std::ostringstream out;
+    out << "rtw8852a: DM edcca_init (Linux rtw89_phy_edcca_init exact 8852A action): "
+        "TX_COLLISION_T2R_ST[10C70] field=0x" << std::hex << ((after & kMask) >> 20)
+        << std::dec << " pre=" << hex32(before) << " post=" << hex32(after)
+        << " mask=0x03f00000 expected_field=0x29";
+    log(out.str());
+    if ((after & kMask) != 0x02900000u) {
+      log("rtw8852a: WARNING EDCCA TX_COLLISION_T2R_ST readback field differs from expected 0x29; continuing");
+    }
+  }
+  return true;
+}
+
+bool Rtw8852aPhy::Impl::dm_init_minimal(std::string& error) {
+  // Only deterministic TX/CCA-relevant pieces of rtw89_phy_dm_init are run:
+  // CFO crystal/DC compensation and EDCCA init.  DIG init only reads RX AGC
+  // gain tables and programs RX gain/dynamic PD thresholds; NHM/CCX/physts/dtp/
+  // antdiv initialize RX measurement/report tracking.  Those are intentionally
+  // deferred to avoid perturbing the already-working M5 monitor RX path.
+  if (!dm_cfo_init(error)) return false;
+  if (!dm_edcca_init(error)) return false;
+  if (log) log("rtw8852a: minimal DM init complete (CFO+DCFO+EDCCA only; DIG/RFK/TSSI/DPK still not run)");
+  error.clear();
+  return true;
+}
+
 bool Rtw8852aPhy::Impl::txpwr_apply_2g20(std::uint8_t channel, std::string& error) {
   // rtw89_chip_set_channel calls chip->ops->set_txpwr after rtw8852a_set_channel
   // and before set_channel_help(exit).  For RTL8852A that op is
@@ -1403,6 +1492,8 @@ bool Rtw8852aPhy::Impl::txpwr_apply_2g20(std::uint8_t channel, std::string& erro
     const std::uint32_t expected = w.mask == 0xffffffffu ? w.value : field(w.value, w.mask);
     if ((actual & w.mask) != (expected & w.mask)) ++mismatches;
   }
+  std::uint32_t pwr_rate_ctrl_after = 0;
+  if (!mac_rd32(0xD200, pwr_rate_ctrl_after, error, "TXPWR post PWR_RATE_CTRL")) return false;
   if (log) {
     std::ostringstream plan_line;
     plan_line << "rtw8852a: TXPWR plan channel=" << unsigned(channel)
@@ -1416,7 +1507,8 @@ bool Rtw8852aPhy::Impl::txpwr_apply_2g20(std::uint8_t channel, std::string& erro
     log(plan_line.str());
     std::ostringstream rb_line;
     rb_line << "rtw8852a: TXPWR apply/readback complete: writes=" << plan.writes.size()
-            << " mismatches=" << mismatches << " RATE_OFST_CTRL[D204]="
+            << " mismatches=" << mismatches << " PWR_RATE_CTRL[D200]=" << hex32(pwr_rate_ctrl_after)
+            << " RATE_OFST_CTRL[D204]="
             << hex32(readbacks[11]) << " BY_RATE[D2C0..D2E8]=";
     for (std::size_t i = 0; i < 11; ++i) {
       if (i) rb_line << ',';
@@ -1449,8 +1541,9 @@ bool Rtw8852aPhy::Impl::txpwr_apply_2g20(std::uint8_t channel, std::string& erro
 }
 
 Rtw8852aPhy::Rtw8852aPhy(Rtw89Proxy& proxy, Rtw8852aDma& dma, std::uint8_t cv,
-                         const PhycapFields& trims, std::uint8_t first_h2c_seq)
-    : impl_(std::make_unique<Impl>(proxy, dma, cv, trims, first_h2c_seq)) {}
+                         const PhycapFields& trims, std::uint8_t first_h2c_seq,
+                         std::uint8_t xtal_cap)
+    : impl_(std::make_unique<Impl>(proxy, dma, cv, trims, first_h2c_seq, xtal_cap)) {}
 
 Rtw8852aPhy::~Rtw8852aPhy() = default;
 
@@ -1680,6 +1773,8 @@ bool Rtw8852aPhy::init(const rtw89::FirmwareImage& image, std::uint8_t rfe_type,
     return false;
   }
   impl_->power_trim_done = true;
+
+  if (!impl_->dm_init_minimal(error)) return false;
 
   initialized_ = true;
   std::uint8_t sys = 0, phyreg = 0;

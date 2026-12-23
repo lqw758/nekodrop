@@ -418,7 +418,7 @@ int run_phy(const std::filesystem::path& firmware_directory, const rtw89::ax::Lo
                         // MAC consumed generic H2C seq0 (set_ofld) and seq1
                         // (default CMAC); RF pages continue at seq2.
                         phy = std::make_unique<rtw89::ax::Rtw8852aPhy>(
-                            proxy, *dma, state.cv, state.phycap_fields, 2);
+                            proxy, *dma, state.cv, state.phycap_fields, 2, state.efuse.xtal_k);
                         log("rtw8852a: starting AX PHY initialization (RFE=" +
                             hex4(state.efuse.rfe_type) + " CV=" +
                             std::to_string(static_cast<unsigned>(state.cv)) + ")");
@@ -547,7 +547,7 @@ int run_rx(const std::filesystem::path& firmware_directory, const rtw89::ax::Log
                         // MAC consumed generic H2C seq0 (set_ofld) and seq1
                         // (default CMAC); RF pages continue at seq2.
                         phy = std::make_unique<rtw89::ax::Rtw8852aPhy>(
-                            proxy, *dma, state.cv, state.phycap_fields, 2);
+                            proxy, *dma, state.cv, state.phycap_fields, 2, state.efuse.xtal_k);
                         log("rtw8852a: starting AX PHY initialization (RFE=" +
                             hex4(state.efuse.rfe_type) + " CV=" +
                             std::to_string(static_cast<unsigned>(state.cv)) + ")");
@@ -773,7 +773,7 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
                                        : detail);
                     } else {
                         phy = std::make_unique<rtw89::ax::Rtw8852aPhy>(
-                            proxy, *dma, state.cv, state.phycap_fields, 2);
+                            proxy, *dma, state.cv, state.phycap_fields, 2, state.efuse.xtal_k);
                         log("rtw8852a: starting AX PHY initialization (RFE=" +
                             hex4(state.efuse.rfe_type) + " CV=" +
                             std::to_string(static_cast<unsigned>(state.cv)) + ")");
