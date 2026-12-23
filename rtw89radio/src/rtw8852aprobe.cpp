@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 // RTL8852AE (10EC:8852) hardware probe: M1 identity/CV or power-on -> eFuse ->
-// power-off; M2 adds fw (AX DMA -> FWDL -> WCPU ready).  Hardware sequences
-// live in rtw8852a_early.cpp / rtw8852a_dma.cpp; this file owns the command
-// line, logging and failure-safe cleanup.
+// power-off; M2 adds fw (AX DMA -> FWDL -> WCPU ready), M3/P4 adds mac
+// (further AX MAC initialization and firmware H2C/ACK checks).  Hardware
+// sequences live in the rtw8852a_* modules; this file owns the command line,
+// logging and failure-safe cleanup.
 #include "rtw89_proxy.h"
 #include "rtw8852a_early.h"
 #include "rtw8852a_dma.h"
+#include "rtw8852a_mac.h"
 
 #include <chrono>
 #include <cstdint>
@@ -21,8 +23,8 @@ namespace {
 constexpr std::uint16_t kVendor = 0x10EC;
 constexpr std::uint16_t kDevice = 0x8852;
 constexpr auto kUsage =
-    "usage: rtw8852aprobe <id|efuse|fw> [--log FILE]\n"
-    "       rtw8852aprobe fw [--fw-dir DIR] [--log FILE]\n";
+    "usage: rtw8852aprobe <id|efuse|fw|mac> [--log FILE]\n"
+    "       rtw8852aprobe <fw|mac> [--fw-dir DIR] [--log FILE]\n";
 
 std::string hex4(std::uint16_t value) {
     char text[5]{};
@@ -192,10 +194,95 @@ int run_fw(const std::filesystem::path& firmware_directory, const rtw89::ax::Log
     return 0;
 }
 
+int run_mac(const std::filesystem::path& firmware_directory, const rtw89::ax::Logger& log) {
+    Rtw89Proxy proxy;
+    rtw89::ax::EarlyState state;
+    std::unique_ptr<rtw89::ax::Rtw8852aDma> dma;
+    std::unique_ptr<rtw89::ax::Rtw8852aMac> mac;
+    std::string error;
+    std::string failure;
+    bool operation_ok = false;
+    bool power_attempted = false;
+
+    if (!open_rtl8852ae(proxy, log, error)) {
+        log("rtw8852a: " + error);
+        proxy.close();
+        log("RESULT failed: " + error);
+        return 1;
+    }
+    if (!rtw89::ax::read_chip_ver(proxy, state, error, log)) {
+        failure = "chip version: " + error;
+    } else {
+        dma = std::make_unique<rtw89::ax::Rtw8852aDma>(proxy);
+        power_attempted = true;
+        if (!rtw89::ax::power_on(proxy, state, error, log)) {
+            failure = "power_on: " + error;
+        } else if (!dma->init(state.cv, error, log)) {
+            failure = "DMA init: " + error;
+        } else if (!dma->load_and_start(firmware_directory, error, log)) {
+            failure = "firmware download/start: " + error;
+        } else {
+            mac = std::make_unique<rtw89::ax::Rtw8852aMac>(proxy, *dma, state.cv);
+            log("rtw8852a: starting AX MAC initialization after firmware ready");
+            if (!mac->init(error, log)) {
+                failure = "MAC init: " + error;
+            } else if (!mac->send_default_tables(error, log)) {
+                failure = "MAC readiness default tables: " + error;
+            } else {
+                operation_ok = true;
+                log("rtw8852a: AX MAC post-firmware init and H2C/ACK checks complete");
+            }
+        }
+    }
+
+    if (!operation_ok) {
+        if (dma) {
+            log("rtw8852a: mac path failed; capturing DMA/HAXI register snapshot before cleanup");
+            log(dma->describe_status());
+        }
+        if (mac) {
+            log("rtw8852a: mac path failed; capturing AX MAC register snapshot before cleanup");
+            log(mac->describe_status());
+        }
+    }
+
+    // Same failure-safe teardown as fw: stop DMA while powered, power the
+    // MAC/WCPU off, then close the proxy (replay remains armed if stop failed).
+    if (dma) {
+        std::string dma_error;
+        if (!dma->stop(dma_error, log)) {
+            log("rtw8852a: DMA stop failed: " + dma_error);
+            if (operation_ok) failure.clear();
+            append_failure(failure, "DMA stop: " + dma_error);
+            operation_ok = false;
+        }
+    }
+    if (power_attempted) {
+        std::string power_error;
+        if (!rtw89::ax::power_off(proxy, state, power_error, log)) {
+            log("rtw8852a: power_off failed: " + power_error);
+            if (operation_ok) failure.clear();
+            append_failure(failure, "power_off: " + power_error);
+            operation_ok = false;
+        } else {
+            log("rtw8852a: power_off complete");
+        }
+    }
+    proxy.close();
+
+    if (!operation_ok) {
+        if (failure.empty()) failure = "unknown AX MAC probe failure";
+        log("RESULT failed: " + failure);
+        return 1;
+    }
+    log("RESULT ok: reached mac");
+    return 0;
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    enum class Command { None, Id, Efuse, Fw };
+    enum class Command { None, Id, Efuse, Fw, Mac };
     Command command = Command::None;
     bool log_set = false;
     bool fw_dir_set = false;
@@ -223,12 +310,15 @@ int wmain(int argc, wchar_t** argv) {
             command = Command::Efuse;
         } else if (arg == L"fw" && command == Command::None) {
             command = Command::Fw;
+        } else if (arg == L"mac" && command == Command::None) {
+            command = Command::Mac;
         } else {
             std::fputs(kUsage, stderr);
             return 2;
         }
     }
-    if (command == Command::None || (fw_dir_set && command != Command::Fw)) {
+    if (command == Command::None ||
+        (fw_dir_set && command != Command::Fw && command != Command::Mac)) {
         std::fputs(kUsage, stderr);
         return 2;
     }
@@ -254,5 +344,6 @@ int wmain(int argc, wchar_t** argv) {
 
     if (command == Command::Id) return run_id(log);
     if (command == Command::Efuse) return run_efuse(log);
-    return run_fw(fw_dir, log);
+    if (command == Command::Fw) return run_fw(fw_dir, log);
+    return run_mac(fw_dir, log);
 }

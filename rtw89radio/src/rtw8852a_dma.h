@@ -12,7 +12,9 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
+#include <vector>
 
 class Rtw89Proxy;
 
@@ -68,6 +70,16 @@ class Rtw8852aDma {
   bool load_and_start(const std::filesystem::path& firmware_directory,
                       std::string& error,
                       const std::function<void(const std::string&)>& log);
+
+  // M3/M4 shared host-command path (pci.c firmware-command TXWD + CH12 ring).
+  // packet is the complete ordinary H2C skb: 8-byte generic H2C header plus
+  // payload; it is framed with fw_dl=false, unlike the raw FWDL slices above.
+  bool send_h2c(std::span<const std::uint8_t> packet, std::string& error);
+
+  // Poll RXQ/RPQ once and retain valid C2H payloads (raw bytes starting with
+  // the 8-byte C2H header, followed by its w2/body).  take clears the queue.
+  bool pump_c2h(std::string& error);
+  std::vector<std::vector<std::uint8_t>> take_c2h_reports();
 
   // Stop the AX HAXI/DMA channels, verify they are idle, and disarm close ops.
   // Safe to call after a partial init.  On failure the DMA pool and close ops

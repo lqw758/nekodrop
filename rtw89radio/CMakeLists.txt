@@ -18,6 +18,7 @@ add_library(rtw89core STATIC
     src/rtw89_rx.cpp
     src/rtw8852a_early.cpp
     src/rtw8852a_dma.cpp
+    src/rtw8852a_mac.cpp
     src/rtw8922a.cpp)
 target_include_directories(rtw89core PUBLIC src)
 target_link_libraries(rtw89core PUBLIC radiocommon)

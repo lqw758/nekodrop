@@ -297,6 +297,7 @@ struct Rtw8852aDma::Impl {
   std::uint64_t c2h_seen = 0;
   std::uint64_t malformed_rx = 0;
   std::uint64_t rpq_seen = 0;
+  std::vector<std::vector<std::uint8_t>> c2h_reports;
 
   bool read32(std::uint32_t address, std::uint32_t& value, std::string& error,
               const char* name);
@@ -971,6 +972,9 @@ bool Rtw8852aDma::Impl::pump_rx(std::string& error) {
       if (c2h_len < 8 || c2h_len > available) {
         ++malformed_rx;
         out << " [malformed C2H length]";
+      } else {
+        // Keep the firmware's own header length, not any RX padding.
+        c2h_reports.emplace_back(c2h, c2h + c2h_len);
       }
       if (log_sink) log_sink(out.str());
     }
@@ -1208,6 +1212,32 @@ bool Rtw8852aDma::load_and_start(
   }
   error.clear();
   return impl_->download_firmware(firmware_directory, error, log);
+}
+
+bool Rtw8852aDma::send_h2c(std::span<const std::uint8_t> packet,
+                           std::string& error) {
+  if (!impl_ || !initialized_ || !impl_->firmware_started) {
+    error = "RTL8852AE H2C requires a started firmware session";
+    return false;
+  }
+  error.clear();
+  return impl_->send_fwcmd(packet, false, error);
+}
+
+bool Rtw8852aDma::pump_c2h(std::string& error) {
+  if (!impl_ || !initialized_) {
+    error = "RTL8852AE C2H pump requires an initialized DMA session";
+    return false;
+  }
+  error.clear();
+  return impl_->pump_rx(error);
+}
+
+std::vector<std::vector<std::uint8_t>> Rtw8852aDma::take_c2h_reports() {
+  if (!impl_) return {};
+  std::vector<std::vector<std::uint8_t>> reports;
+  reports.swap(impl_->c2h_reports);
+  return reports;
 }
 
 bool Rtw8852aDma::stop(std::string& error,
