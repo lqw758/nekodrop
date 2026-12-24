@@ -39,7 +39,7 @@ constexpr auto kUsage =
     "       rtw8852aprobe <fw|mac|phy> [--fw-dir DIR] [--log FILE]\n"
     "       rtw8852aprobe phy [--phy-stop-after reset|bb|txpwr|bbreset|rfa]\n"
     "       rtw8852aprobe rx [--ch 6|36..64|100..144|149..165] [--width 20] [--sec 10] [--fw-dir DIR] [--log FILE]\n"
-    "                        (5GHz RX monitor only; probe tx/loopback remain 2.4GHz 1..14)\n"
+    "                        (5GHz 20MHz RX/TX supported; band inferred from channel: 1..14=2.4G, others=5G)\n"
     "       rtw8852aprobe tx [--broadcast [--ssid NAME]] [--ch 6] [--width 20] [--count 1]\n"
     "                        [--rate 6] [--country CC] [--mac 02:..:..:..:..:..] [--fw-dir DIR] [--log FILE]\n"
     "       rtw8852aprobe tx --qos-null --bssid <AP MAC> [--mac 02:..:..:..:..:..] [--ch 6]\n"
@@ -1107,7 +1107,7 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
                                         frames.push_back(ack_mode
                                             ? rtw89::ax::rtw8852a_build_qos_null(target_bssid, self_mac, seq)
                                             : (probe_mode
-                                                ? rtw89::ax::rtw8852a_build_probe_request(self_mac, probe_ssid, seq)
+                                                ? rtw89::ax::rtw8852a_build_probe_request(self_mac, probe_ssid, seq, channel > 14)
                                                 : rtw89::ax::rtw8852a_build_awdl_action(self_mac, seq)));
                                     }
                                     std::uint64_t rx_mgmt = 0, rx_probe_resp = 0, rx_probe_to_us = 0, rx_beacons = 0;
@@ -1585,7 +1585,8 @@ int wmain(int argc, wchar_t** argv) {
         (rx_channel >= 1 && rx_channel <= 14) ||
         rtw89::make_channel(rtw89::Band::Ghz5, rx_channel, 0, 20).has_value();
     if (command == Command::None || !probe_channel_valid ||
-        (rx_channel > 14 && command != Command::Rx) ||
+        (rx_channel > 14 && command != Command::Rx && command != Command::Tx &&
+         command != Command::Loopback) ||
         (fw_dir_set && command != Command::Fw && command != Command::Mac &&
          command != Command::Phy && command != Command::Rx && command != Command::Tx &&
          command != Command::Loopback) ||

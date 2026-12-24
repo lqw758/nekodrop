@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// RTL8852AE (AX) 2.4 GHz 20 MHz TX power plan derived from Linux
+// RTL8852AE (AX) 2.4 GHz / 5 GHz 20 MHz TX power plans derived from Linux
 // rtw8852a_table.c defaults and phy.c rtw89_phy_set_txpwr_*_ax.
 #pragma once
 
@@ -36,6 +36,15 @@ struct Rtw8852aTxpwrPlan {
 // overrides, SAR, country/TPC tables and antenna-gain correction are not
 // implemented; this is intentionally a conservative bring-up power table.
 [[nodiscard]] bool rtw8852a_build_txpwr_plan_2g20(
+    std::uint8_t channel, Rtw8852aTxpwrPlan& plan, std::string& error);
+
+// M4: same 44 direct MAC writes for 5 GHz 20 MHz, Linux static Worldwide
+// default parameters (non-UNII-4 legal channels 36..64,100..144,149..165 step4).
+// byrate (11 dwords) and offset (0) are shared with 2.4G. The two 40-byte
+// limit pages and two 24-byte RU-limit pages are per-channel 5G values
+// (CCK fields zero; only OFDM + mcs_20m[0] filled per Linux 20M AX layout).
+// This is a bring-up static WW table, not country/TPC/DFS/SAR certification.
+[[nodiscard]] bool rtw8852a_build_txpwr_plan_5g20(
     std::uint8_t channel, Rtw8852aTxpwrPlan& plan, std::string& error);
 
 } // namespace rtw89::ax

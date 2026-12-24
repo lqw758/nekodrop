@@ -356,7 +356,7 @@ struct Rtw8852aPhy::Impl {
   bool ppdu_status(bool enable, std::string& error);
   bool set_channel_20(rtw89::Band band, std::uint8_t channel, std::string& error);
   bool configure_monitor_rx(bool enable, std::string& error);
-  bool txpwr_apply_2g20(std::uint8_t channel, std::string& error);
+  bool txpwr_apply_20(rtw89::Band band, std::uint8_t channel, std::string& error);
   bool dm_init_minimal(std::string& error);
   bool dm_cfo_init(std::string& error);
   bool dm_edcca_init(std::string& error);
@@ -1071,8 +1071,8 @@ bool Rtw8852aPhy::Impl::set_channel_20(rtw89::Band band, std::uint8_t channel,
   // rtw8852a.c:875-1380, 1390-1458, 875-912.  This implements the 20 MHz MAC/BB
   // tune for both bands.  The 2.4G path is the hardware-validated M5 path;
   // the 5G path follows Linux's is_2g / cck_en branches.  No scheduler traffic
-  // exists yet, so stop/resume_sch_tx are intentionally omitted.  On 5G the
-  // 5G TXPWR table is not applied (RX-monitor only); callers must gate TX.
+  // exists yet, so stop/resume_sch_tx are intentionally omitted. Both bands
+  // apply their matching static WW 20MHz TXPWR plan before enter/exit completes.
   const bool is_2g = band == rtw89::Band::Ghz2;
   const bool valid_2g = channel >= 1 && channel <= 14;
   const bool valid_5g = rtw89::make_channel(rtw89::Band::Ghz5, channel, 0, 20).has_value();
@@ -1341,18 +1341,12 @@ bool Rtw8852aPhy::Impl::set_channel_20(rtw89::Band band, std::uint8_t channel,
   }
 
   // Linux __rtw89_set_channel: chip->ops->set_channel -> chip->ops->set_txpwr
-  // -> rtw89_chip_set_channel_done (set_channel_help exit).  Apply the verified
-  // AX 2.4G/20MHz static-default TX power plan while the channel helper is
-  // still in its entered state; PPDU/ADC/TXPW continuous are restored below.
-  // 5G currently has no ported TXPWR plan: keep it RX-monitor-only and do not
-  // write 2.4G power values as if they were valid for 5G. Callers must gate TX.
-  if (is_2g) {
-    if (!txpwr_apply_2g20(channel, error)) {
-      error = "rtw8852a_set_txpwr: " + error;
-      return false;
-    }
-  } else if (log) {
-    log("rtw8852a: WARNING 5GHz RX-only tune: 5GHz TXPWR plan not ported; TXPWR registers not applied for this band, TX must remain disabled");
+  // -> rtw89_chip_set_channel_done (set_channel_help exit).  Apply the matching
+  // band's 20MHz static-default WW TX power plan (2.4G original verified table,
+  // or M4 5G Linux WW default table) while entered; exit restores PPDU/ADC/TXPW.
+  if (!txpwr_apply_20(band, channel, error)) {
+    error = "rtw8852a_set_txpwr: " + error;
+    return false;
   }
 
   // ---- set_channel_help(enter=false) ----
@@ -1410,8 +1404,8 @@ bool Rtw8852aPhy::Impl::set_channel_20(rtw89::Band band, std::uint8_t channel,
         << " P1_MODE=" << hex32(p1mode) << " RXCCA=" << hex32(rxcca)
         << " TXRATE_CHK=" << hex32(txratechk)
         << " MAC_PIN_SEL=" << hex32(pin)
-        << (is_2g ? " TXPWR=2G20-static-default RFK=separate"
-                  : " TXPWR=NOT_APPLIED(RX-only) TX=DISABLED RFK=rx_dck-only-by-device");
+        << (is_2g ? " TXPWR=static-WW-default(2.4G20) RFK=separate"
+                  : " TXPWR=static-WW-default(5G20) M4-TX-enabled RFK=separate");
     log(out.str());
   }
   return true;
@@ -1552,15 +1546,20 @@ bool Rtw8852aPhy::Impl::dm_init_minimal(std::string& error) {
   return true;
 }
 
-bool Rtw8852aPhy::Impl::txpwr_apply_2g20(std::uint8_t channel, std::string& error) {
+bool Rtw8852aPhy::Impl::txpwr_apply_20(rtw89::Band band, std::uint8_t channel,
+                                        std::string& error) {
   // rtw89_chip_set_channel calls chip->ops->set_txpwr after rtw8852a_set_channel
   // and before set_channel_help(exit).  For RTL8852A that op is
   // rtw8852a_set_txpwr -> rtw89_phy_set_txpwr_{byrate,offset,limit,limit_ru}_ax.
   // All four MAC txpower blocks are direct CMAC0 registers (get_txpwr_cr_ax,
-  // no cr_base), so they use mac_mask32/mac_rd32.
+  // no cr_base), so they use mac_mask32/mac_rd32.  Band5 selects the Linux
+  // 8852A WW default 5G20 pages; band2 preserves the original verified plan.
   Rtw8852aTxpwrPlan plan;
   std::string plan_error;
-  if (!rtw8852a_build_txpwr_plan_2g20(channel, plan, plan_error)) {
+  const bool plan_ok = band == rtw89::Band::Ghz5
+      ? rtw8852a_build_txpwr_plan_5g20(channel, plan, plan_error)
+      : rtw8852a_build_txpwr_plan_2g20(channel, plan, plan_error);
+  if (!plan_ok) {
     error = "AX TXPWR plan: " + plan_error;
     return false;
   }
@@ -1605,6 +1604,7 @@ bool Rtw8852aPhy::Impl::txpwr_apply_2g20(std::uint8_t channel, std::string& erro
   if (log) {
     std::ostringstream plan_line;
     plan_line << "rtw8852a: TXPWR plan channel=" << unsigned(channel)
+              << " band=" << (band == rtw89::Band::Ghz5 ? "5GHz" : "2.4GHz")
               << " bw=20MHz source=Linux-static-rtw89_8852a_dflt_parms(WW,RFE dflt) RF->MAC>>1 writes="
               << plan.writes.size() << " OFDM6_byrate_MAC=" << plan.ofdm6_tx_agc
               << " OFDM6_limit_MAC=" << plan.ofdm6_mac;
@@ -1614,7 +1614,9 @@ bool Rtw8852aPhy::Impl::txpwr_apply_2g20(std::uint8_t channel, std::string& erro
     }
     log(plan_line.str());
     std::ostringstream rb_line;
-    rb_line << "rtw8852a: TXPWR apply/readback complete: writes=" << plan.writes.size()
+    rb_line << "rtw8852a: TXPWR apply/readback complete: band="
+            << (band == rtw89::Band::Ghz5 ? "5GHz" : "2.4GHz") << " channel=" << unsigned(channel)
+            << " writes=" << plan.writes.size()
             << " mismatches=" << mismatches << " PWR_RATE_CTRL[D200]=" << hex32(pwr_rate_ctrl_after)
             << " RATE_OFST_CTRL[D204]="
             << hex32(readbacks[11]) << " BY_RATE[D2C0..D2E8]=";

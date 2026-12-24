@@ -72,8 +72,13 @@ struct Rtw8852aLegacyRate {
 
 // Raw management frames for bring-up. Sequence number is written into the
 // 802.11 header seq_ctrl (12-bit sequence, fragment zero).
+// Probe Request default five_ghz=false is the byte-identical verified 2.4G
+// layout (CCK+OFDM rates + extended rates). five_ghz=true advertises only the
+// eight OFDM rates (6..54Mbps) and omits the 2.4G extended-rate IE: 5G BSSes
+// do not support CCK basic rates.
 [[nodiscard]] std::vector<std::uint8_t> rtw8852a_build_probe_request(
-    const Rtw8852aMacAddress& source, std::string_view ssid, std::uint16_t seq);
+    const Rtw8852aMacAddress& source, std::string_view ssid, std::uint16_t seq,
+    bool five_ghz = false);
 // Directed To-DS QoS Null Data (26B, FC=0x01c8, A1/A3=bssid, A2=source,
 // QoS control=TID0 normal ACK).  Unicast ACK probe sent on ACH0, no_ack=false.
 [[nodiscard]] std::vector<std::uint8_t> rtw8852a_build_qos_null(
@@ -125,9 +130,9 @@ class Rtw8852aTx {
   bool set_mac_loopback(bool enable, std::string& error,
                         const std::function<void(const std::string&)>& log = {});
 
-  // Runtime TX permit. Default true preserves all 2.4GHz probe behaviour.
-  // The device disables it while tuned to a 5GHz RX-only channel (no 5GHz
-  // TXPWR/calibration plan) and re-enables it when returning to 2.4GHz.
+  // Runtime TX permit. Default true preserves probe behaviour. The device
+  // keeps it disabled during channel tune/RFK calibration (both bands) and
+  // re-enables it only after the tune and TXPWR/RFK sequence succeeds.
   void set_tx_allowed(bool allowed) noexcept;
 
   // Build/acquire/submit one raw management/data frame on CH8/ACH0.

@@ -374,10 +374,10 @@ bool rtw8852a_rfk_channel(Rtw8852aPhy& phy, RegProxy& proxy, const Logger& log,
 bool rtw8852a_rfk_channel(Rtw8852aPhy& phy, RegProxy& proxy, const Logger& log,
                           std::string& error, const EarlyState& state);
 
-// RX-only bring-up for a newly tuned 5 GHz channel: runs only the non-TX
-// RX DCK/AFE calibration (channel_iqk/tssi/dpk disabled).  The regular
-// rtw8852a_rfk_channel default performs TX/PA calibration (IQK/TSSI/DPK) and
-// is intentionally not used until 5 GHz transmit is validated.
+// Optional RX-only diagnostic calibration: runs only the non-TX RX DCK/AFE
+// (channel_iqk/tssi/dpk disabled), used during the M3 RX-only bring-up.
+// M4 transmit-enabled channel tuning uses the regular full rtw8852a_rfk_channel
+// (RX DCK -> IQK -> TSSI -> DPK) for both 2.4 GHz and 5 GHz.
 bool rtw8852a_rfk_channel_rx_only(Rtw8852aPhy& phy, RegProxy& proxy,
                                   const Logger& log, std::string& error);
 

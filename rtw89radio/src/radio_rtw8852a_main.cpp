@@ -171,8 +171,8 @@ void usage() {
       "usage: nekodrop-radio-rtw8852a [CHANNEL] [--ch N] [--width 20] [--country CC]\n"
       "                               [--fw-dir DIR] [--log FILE]\n"
       "  RTL8852AE M1/M2/M3 radio pipe daemon: 20MHz legacy, no BA/AMSDU, no SHM.\n"
-      "  2.4GHz channels 1..13: full RX+TX (verified). 5GHz channels 36..64,\n"
-      "  100..144,149..165 (20MHz): RX-monitor-only, TX rejected (no 5GHz TXPWR plan).\n", stderr);
+      "  2.4GHz channels 1..13 and 5GHz channels 36..64/100..144/149..165 (20MHz):\n"
+      "  RX+TX using static Worldwide default TXPWR tables (M4); full RFK per tune.\n", stderr);
 }
 
 bool parse_options(int argc, char** argv, Options& o) {
@@ -335,8 +335,8 @@ int main(int argc, char** argv) {
   log_line("M1/M2 AX radio profile: channel=" + std::to_string(active_ch) +
            " band=" + (active_ch <= 14 ? "2.4GHz" : "5GHz") +
            " width=20MHz legacy-only no-BA no-SHM; default coex=0x7ef + WONLY grant; "
-           "M2 max_frame=4095 (4096B DMA page) QoS-Data-subtype8 TID0/TID3 BE_0/ACH0 normal-ACK" +
-           (active_ch <= 14 ? "; TX enabled" : "; M3 RX-monitor-only, TX DISABLED (no 5GHz TXPWR plan)"));
+           "M2 max_frame=4095 (4096B DMA page) QoS-Data-subtype8 TID0/TID3 BE_0/ACH0 normal-ACK; "
+           "M4 TX enabled with " + (active_ch <= 14 ? "static WW 2.4G20" : "static WW 5G20") + " TXPWR");
   log_line("RX radiotap uses -60 dBm placeholder; M1 AX RX descriptor has no measured RSSI");
   log_line("ready on channel " + std::to_string(active_ch) + ", waiting for a client");
 

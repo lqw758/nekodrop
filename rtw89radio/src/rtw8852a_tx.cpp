@@ -294,7 +294,8 @@ std::array<std::uint8_t, 60> rtw8852a_build_addr_cam_v0(
 }
 
 std::vector<std::uint8_t> rtw8852a_build_probe_request(
-    const Rtw8852aMacAddress& source, std::string_view ssid, std::uint16_t seq) {
+    const Rtw8852aMacAddress& source, std::string_view ssid, std::uint16_t seq,
+    bool five_ghz) {
   const Rtw8852aMacAddress bcast{0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
   const auto use_ssid = std::min<std::size_t>(ssid.size(), 32);
   std::vector<std::uint8_t> f;
@@ -309,11 +310,19 @@ std::vector<std::uint8_t> rtw8852a_build_probe_request(
   f.push_back(0); f.push_back(static_cast<std::uint8_t>(use_ssid)); // SSID IE
   f.insert(f.end(), ssid.begin(), ssid.begin() + use_ssid);
   constexpr std::array<std::uint8_t, 8> rates{0x82, 0x84, 0x8b, 0x96, 0x0c, 0x12, 0x18, 0x24};
+  constexpr std::array<std::uint8_t, 4> extended{0x30, 0x48, 0x60, 0x6c};
+  if (five_ghz) {
+    // 5GHz has no CCK rates. Advertise the complete OFDM set (6/9/12/18/24/
+    // 36/48/54 Mbps) as Supported Rates (8 octets) with no Extended Rates IE.
+    f.push_back(1); f.push_back(8);
+    f.insert(f.end(), rates.begin() + 4, rates.end());
+    f.insert(f.end(), extended.begin(), extended.end());
+    return f;
+  }
   f.push_back(1); f.push_back(8); // Supported Rates
   f.insert(f.end(), rates.begin(), rates.end());
   // Align the 2.4GHz ProbeReq with ND build_probe_request: 4 additional
   // OFDM basic rates in Extended Supported Rates (id50), total MPDU +6 bytes.
-  constexpr std::array<std::uint8_t, 4> extended{0x30, 0x48, 0x60, 0x6c};
   f.push_back(50); f.push_back(4);
   f.insert(f.end(), extended.begin(), extended.end());
   return f;
@@ -573,7 +582,7 @@ Rtw8852aTx::Result Rtw8852aTx::transmit(
     return Result::Failed;
   }
   if (!impl_->tx_allowed) {
-    error = "TX is disabled on the current band (5GHz RX-only: no 5GHz TXPWR/calibration plan)";
+    error = "TX is temporarily disabled during channel tuning/calibration";
     return Result::Failed;
   }
   Rtw8852aLegacyRate rate;

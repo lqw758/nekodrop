@@ -68,9 +68,9 @@ class Rtw8852aPhy {
 
   // M5/M3 channel tune for 2.4 GHz 20 MHz (channels 1..14) and 5 GHz 20 MHz
   // (Linux AX 8852A legal non-UNII-4 set: 36..64, 100..144, 149..165 step 4),
-  // following rtw8852a_set_channel_mac/bb and enter/exit helpers.  The 5 GHz
-  // branch is RX-monitor-only for now: no 5 GHz TXPWR plan is applied and TX
-  // must be disabled by the caller. RFK/channel calibration is separate.
+  // following rtw8852a_set_channel_mac/bb and enter/exit helpers. Both bands
+  // apply their static Worldwide default 20MHz TXPWR tables (M4 adds 5G20).
+  // RX/TX gating and full RFK channel sequencing are owned by Rtw8852aDevice.
   bool set_channel(rtw89::Band band, std::uint8_t channel,
                    std::uint8_t width_mhz, std::string& error);
 
