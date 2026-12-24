@@ -38,7 +38,8 @@ constexpr auto kUsage =
     "usage: rtw8852aprobe <id|efuse|fw|mac|phy> [--log FILE]\n"
     "       rtw8852aprobe <fw|mac|phy> [--fw-dir DIR] [--log FILE]\n"
     "       rtw8852aprobe phy [--phy-stop-after reset|bb|txpwr|bbreset|rfa]\n"
-    "       rtw8852aprobe rx [--ch 6] [--width 20] [--sec 10] [--fw-dir DIR] [--log FILE]\n"
+    "       rtw8852aprobe rx [--ch 6|36..64|100..144|149..165] [--width 20] [--sec 10] [--fw-dir DIR] [--log FILE]\n"
+    "                        (5GHz RX monitor only; probe tx/loopback remain 2.4GHz 1..14)\n"
     "       rtw8852aprobe tx [--broadcast [--ssid NAME]] [--ch 6] [--width 20] [--count 1]\n"
     "                        [--rate 6] [--country CC] [--mac 02:..:..:..:..:..] [--fw-dir DIR] [--log FILE]\n"
     "       rtw8852aprobe tx --qos-null --bssid <AP MAC> [--mac 02:..:..:..:..:..] [--ch 6]\n"
@@ -560,7 +561,8 @@ int run_rx(const std::filesystem::path& firmware_directory, const rtw89::ax::Log
                             std::to_string(static_cast<unsigned>(state.cv)) + ")");
                         if (!phy->init(image, state.efuse.rfe_type, error, log)) {
                             failure = "PHY init: " + error;
-                        } else if (!phy->set_channel(channel, width, error)) {
+                        } else if (!phy->set_channel(channel <= 14 ? rtw89::Band::Ghz2 : rtw89::Band::Ghz5,
+                                                     channel, width, error)) {
                             failure = "channel tune: " + error;
                         } else if (!phy->configure_monitor_rx(true, error)) {
                             failure = "monitor RX configure: " + error;
@@ -845,7 +847,8 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
                             }
                             if (stage_ok && !rtw89::ax::rtw8852a_rfk_init(*phy, proxy, log, error))
                                 failure = "RFK init: " + error;
-                            else if (stage_ok && !phy->set_channel(channel, width, error))
+                            else if (stage_ok && !phy->set_channel(channel <= 14 ? rtw89::Band::Ghz2 : rtw89::Band::Ghz5,
+                                                                    channel, width, error))
                                 failure = "channel tune: " + error;
                             else if (stage_ok &&
                                      !rtw89::ax::rtw8852a_rfk_channel(*phy, proxy, log, error, state))
@@ -1447,7 +1450,7 @@ int wmain(int argc, wchar_t** argv) {
         } else if (arg == L"--ch") {
             unsigned long parsed = 0;
             if (rx_ch_set || ++i == argc || !parse_unsigned(argv[i], parsed) ||
-                parsed < 1 || parsed > 14) {
+                parsed < 1 || parsed > 177) {
                 std::fputs(kUsage, stderr);
                 return 2;
             }
@@ -1578,7 +1581,11 @@ int wmain(int argc, wchar_t** argv) {
             return 2;
         }
     }
-    if (command == Command::None ||
+    const bool probe_channel_valid =
+        (rx_channel >= 1 && rx_channel <= 14) ||
+        rtw89::make_channel(rtw89::Band::Ghz5, rx_channel, 0, 20).has_value();
+    if (command == Command::None || !probe_channel_valid ||
+        (rx_channel > 14 && command != Command::Rx) ||
         (fw_dir_set && command != Command::Fw && command != Command::Mac &&
          command != Command::Phy && command != Command::Rx && command != Command::Tx &&
          command != Command::Loopback) ||

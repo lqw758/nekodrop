@@ -3,6 +3,8 @@
 // BB reset/sethw, NCTL preinit+table, reference TX power and PHY-cap trims.
 #pragma once
 
+#include "rtw89_stage.h"
+
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -64,11 +66,13 @@ class Rtw8852aPhy {
                          std::uint32_t mask, std::uint32_t data,
                          std::string& error);
 
-  // M5 channel tune.  This milestone implements the 2.4 GHz 20 MHz case
-  // (channel 1..14), following rtw8852a_set_channel_mac/bb and the
-  // enter/exit helpers.  RFK/channel calibration is intentionally separate.
-  bool set_channel(std::uint8_t channel, std::uint8_t width_mhz,
-                   std::string& error);
+  // M5/M3 channel tune for 2.4 GHz 20 MHz (channels 1..14) and 5 GHz 20 MHz
+  // (Linux AX 8852A legal non-UNII-4 set: 36..64, 100..144, 149..165 step 4),
+  // following rtw8852a_set_channel_mac/bb and enter/exit helpers.  The 5 GHz
+  // branch is RX-monitor-only for now: no 5 GHz TXPWR plan is applied and TX
+  // must be disabled by the caller. RFK/channel calibration is separate.
+  bool set_channel(rtw89::Band band, std::uint8_t channel,
+                   std::uint8_t width_mhz, std::string& error);
 
   // Accept-all monitor receive policy: AX RX_FLTR_OPT sniffer+group addresses,
   // management/control/data to host, clear HDR_RX_STOP, enable PPDU status

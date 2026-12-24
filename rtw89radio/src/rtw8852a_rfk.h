@@ -374,6 +374,13 @@ bool rtw8852a_rfk_channel(Rtw8852aPhy& phy, RegProxy& proxy, const Logger& log,
 bool rtw8852a_rfk_channel(Rtw8852aPhy& phy, RegProxy& proxy, const Logger& log,
                           std::string& error, const EarlyState& state);
 
+// RX-only bring-up for a newly tuned 5 GHz channel: runs only the non-TX
+// RX DCK/AFE calibration (channel_iqk/tssi/dpk disabled).  The regular
+// rtw8852a_rfk_channel default performs TX/PA calibration (IQK/TSSI/DPK) and
+// is intentionally not used until 5 GHz transmit is validated.
+bool rtw8852a_rfk_channel_rx_only(Rtw8852aPhy& phy, RegProxy& proxy,
+                                  const Logger& log, std::string& error);
+
 // Offline selftest (no hardware): verifies the generated table set (74 tables,
 // 1232 defs, flag histogram, masks/data alignment, key per-table counts and a
 // few spot values), the register constants used by the ported functions and

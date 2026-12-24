@@ -125,6 +125,11 @@ class Rtw8852aTx {
   bool set_mac_loopback(bool enable, std::string& error,
                         const std::function<void(const std::string&)>& log = {});
 
+  // Runtime TX permit. Default true preserves all 2.4GHz probe behaviour.
+  // The device disables it while tuned to a 5GHz RX-only channel (no 5GHz
+  // TXPWR/calibration plan) and re-enables it when returning to 2.4GHz.
+  void set_tx_allowed(bool allowed) noexcept;
+
   // Build/acquire/submit one raw management/data frame on CH8/ACH0.
   // Returns Submitted, Busy (ring full; poll and retry), or Failed.
   enum class Result { Submitted, Busy, Failed };

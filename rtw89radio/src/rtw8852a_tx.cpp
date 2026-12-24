@@ -386,6 +386,7 @@ struct Rtw8852aTx::Impl {
     std::uint16_t frame_len = 0;
     bool no_ack = false;
   };
+  bool tx_allowed = true;
   std::array<std::array<SlotState, kDmaRingSize>, 2> slots{};
   Rtw8852aTxStats stat;
 
@@ -559,12 +560,20 @@ bool Rtw8852aTx::set_mac_loopback(bool enable, std::string& error,
   return true;
 }
 
+void Rtw8852aTx::set_tx_allowed(bool allowed) noexcept {
+  if (impl_) impl_->tx_allowed = allowed;
+}
+
 Rtw8852aTx::Result Rtw8852aTx::transmit(
     std::span<const std::uint8_t> frame, std::uint16_t mbps, bool no_ack,
     std::string& error, const std::function<void(const std::string&)>& log) {
   error.clear();
   if (!impl_ || !impl_->dma.initialized()) {
     error = "TX requires initialized AX DMA/firmware";
+    return Result::Failed;
+  }
+  if (!impl_->tx_allowed) {
+    error = "TX is disabled on the current band (5GHz RX-only: no 5GHz TXPWR/calibration plan)";
     return Result::Failed;
   }
   Rtw8852aLegacyRate rate;

@@ -354,7 +354,7 @@ struct Rtw8852aPhy::Impl {
   bool txpwr_ref(std::string& error);
   bool power_trim(std::string& error);
   bool ppdu_status(bool enable, std::string& error);
-  bool set_channel_2g20(std::uint8_t channel, std::string& error);
+  bool set_channel_20(rtw89::Band band, std::uint8_t channel, std::string& error);
   bool configure_monitor_rx(bool enable, std::string& error);
   bool txpwr_apply_2g20(std::uint8_t channel, std::string& error);
   bool dm_init_minimal(std::string& error);
@@ -1066,17 +1066,23 @@ bool Rtw8852aPhy::Impl::ppdu_status(bool enable, std::string& error) {
   return true;
 }
 
-bool Rtw8852aPhy::Impl::set_channel_2g20(std::uint8_t channel, std::string& error) {
-  // rtw8852a.c:875-1380, 1390-1458, 875-912.  Only the 2.4 GHz 20 MHz path is
-  // implemented for the first RX milestone; no scheduler traffic exists yet,
-  // so stop/resume_sch_tx are intentionally omitted.  All rtw89_phy_write32*
-  // calls go through the cr_base-aware helpers above.
-  if (channel < 1 || channel > 14) {
-    error = "only 2.4 GHz channel 1..14 is implemented (requested channel " +
-            std::to_string(channel) + ")";
+bool Rtw8852aPhy::Impl::set_channel_20(rtw89::Band band, std::uint8_t channel,
+                                        std::string& error) {
+  // rtw8852a.c:875-1380, 1390-1458, 875-912.  This implements the 20 MHz MAC/BB
+  // tune for both bands.  The 2.4G path is the hardware-validated M5 path;
+  // the 5G path follows Linux's is_2g / cck_en branches.  No scheduler traffic
+  // exists yet, so stop/resume_sch_tx are intentionally omitted.  On 5G the
+  // 5G TXPWR table is not applied (RX-monitor only); callers must gate TX.
+  const bool is_2g = band == rtw89::Band::Ghz2;
+  const bool valid_2g = channel >= 1 && channel <= 14;
+  const bool valid_5g = rtw89::make_channel(rtw89::Band::Ghz5, channel, 0, 20).has_value();
+  if ((is_2g && !valid_2g) || (!is_2g && !valid_5g)) {
+    error = std::string("unsupported ") + (is_2g ? "2.4 GHz channel 1..14" : "5 GHz 20 MHz channel") +
+            " (requested channel " + std::to_string(channel) + ")";
     return false;
   }
-  if (log) log("rtw8852a: set_channel enter channel=" + std::to_string(channel) + " width=20MHz");
+  if (log) log("rtw8852a: set_channel enter channel=" + std::to_string(channel) +
+               " band=" + (is_2g ? "2.4GHz" : "5GHz") + " width=20MHz");
 
   // ---- set_channel_help(enter=true) ----
   if (!ppdu_status(false, error)) {
@@ -1113,12 +1119,18 @@ bool Rtw8852aPhy::Impl::set_channel_2g20(std::uint8_t channel, std::string& erro
             static_cast<std::uint8_t>(phyreg::B_AX_WMAC_RFMOD_MASK), error,
             "channel MAC RFMOD 20MHz") ||
       !mac_wr32(phyreg::R_AX_TX_SUB_CARRIER_VALUE, 0, error,
-                "channel MAC TX subcarrier 20MHz") ||
-      !clr8(phyreg::R_AX_TXRATE_CHK,
-            static_cast<std::uint8_t>(phyreg::B_AX_CHECK_CCK_EN |
-                                      phyreg::B_AX_RTS_LIMIT_IN_OFDM6),
-            error, "channel MAC CCK rate check")) {
+                "channel MAC TX subcarrier 20MHz")) {
     return false;
+  }
+  // rtw8852a.c:914-919: 5G sets CHECK_CCK_EN|RTS_LIMIT_IN_OFDM6; 2.4G clears.
+  constexpr std::uint8_t kRateCheckBits = static_cast<std::uint8_t>(
+      phyreg::B_AX_CHECK_CCK_EN | phyreg::B_AX_RTS_LIMIT_IN_OFDM6);
+  if (is_2g) {
+    if (!clr8(phyreg::R_AX_TXRATE_CHK, kRateCheckBits, error,
+              "channel MAC clear CCK rate check (2.4GHz)")) return false;
+  } else {
+    if (!set8(phyreg::R_AX_TXRATE_CHK, kRateCheckBits, error,
+              "channel MAC set CCK rate check (5GHz)")) return false;
   }
 
   // ---- rtw8852a_set_channel_bb ----
@@ -1128,13 +1140,16 @@ bool Rtw8852aPhy::Impl::set_channel_2g20(std::uint8_t channel, std::string& erro
   constexpr std::array<std::uint32_t, 14> kCck{
       0x27de3, 0x27f35, 0x28088, 0x281da, 0x2832d, 0x2847f, 0x285d2,
       0x28724, 0x28877, 0x289c9, 0x28b1c, 0x28c6e, 0x28dc1, 0x290ed};
-  // rtw8852a_ctrl_sco_cck for BW20: ch_element = central_ch - 1.
-  const std::uint8_t ch_element = static_cast<std::uint8_t>(channel - 1);
-  if (!mask32(phyreg::R_RXSCOBC, phyreg::B_RXSCOBC_TH, kBarker[ch_element], error,
-              "channel SCO barker threshold") ||
-      !mask32(phyreg::R_RXSCOCCK, phyreg::B_RXSCOCCK_TH, kCck[ch_element], error,
-              "channel SCO CCK threshold")) {
-    return false;
+  // rtw8852a_ctrl_sco_cck for BW20 is 2.4G-only (cck_en = channel <= 14).
+  // 5G skips both threshold writes and leaves the registers untouched.
+  if (is_2g) {
+    const std::uint8_t ch_element = static_cast<std::uint8_t>(channel - 1);
+    if (!mask32(phyreg::R_RXSCOBC, phyreg::B_RXSCOBC_TH, kBarker[ch_element], error,
+                "channel SCO barker threshold") ||
+        !mask32(phyreg::R_RXSCOCCK, phyreg::B_RXSCOCCK_TH, kCck[ch_element], error,
+                "channel SCO CCK threshold")) {
+      return false;
+    }
   }
 
   // rtw8852a_ctrl_ch: RF RR_CFGCH(0x18) on A and B, clear bits0x303ff then
@@ -1153,16 +1168,30 @@ bool Rtw8852aPhy::Impl::set_channel_2g20(std::uint8_t channel, std::string& erro
       return false;
     }
   }
-  // is_2g -> path A TIA select=1, path B P1_MODE_SEL=1; FC0_BW_INV=SCO map.
-  constexpr std::uint32_t kScoComp6 = 108; // rtw8852a_sco_mapping(6)
-  if (!mask32(phyreg::R_PATH0_TIA_ERR_G1, phyreg::B_PATH0_TIA_ERR_G1_SEL, 1, error,
-              "channel path A TIA band select") ||
-      !mask32(phyreg::R_P1_MODE, phyreg::B_P1_MODE_SEL, 1, error,
+  // rtw8852a_ctrl_ch: path A TIA select / path B P1_MODE_SEL = is_2g?1:0.
+  // FC0_BW_INV is the Linux rtw8852a_sco_mapping(central_ch) compensation.
+  // BANDEDGE_EN is enabled only for 2.4G.
+  const std::uint32_t path_band = is_2g ? 1u : 0u;
+  std::uint32_t sco_comp = 0;
+  if (channel == 1) sco_comp = 109;
+  else if (channel >= 2 && channel <= 6) sco_comp = 108;
+  else if (channel >= 7 && channel <= 10) sco_comp = 107;
+  else if (channel >= 11 && channel <= 14) sco_comp = 106;
+  else if (channel == 36 || channel == 38) sco_comp = 51;
+  else if (channel >= 40 && channel <= 58) sco_comp = 50;
+  else if (channel >= 60 && channel <= 64) sco_comp = 49;
+  else if (channel == 100 || channel == 102) sco_comp = 48;
+  else if (channel >= 104 && channel <= 126) sco_comp = 47;
+  else if (channel >= 128 && channel <= 151) sco_comp = 46;
+  else if (channel >= 153 && channel <= 177) sco_comp = 45;
+  if (!mask32(phyreg::R_PATH0_TIA_ERR_G1, phyreg::B_PATH0_TIA_ERR_G1_SEL,
+              path_band, error, "channel path A TIA band select") ||
+      !mask32(phyreg::R_P1_MODE, phyreg::B_P1_MODE_SEL, path_band, error,
               "channel path B mode band select") ||
-      !mask32(phyreg::R_FC0_BW, phyreg::B_FC0_BW_INV, kScoComp6, error,
-              "channel FC0 BW inverse") ||
-      !mask32(phyreg::R_BANDEDGE, phyreg::B_BANDEDGE_EN, 1, error,
-              "channel band edge enable")) {
+      !mask32(phyreg::R_FC0_BW, phyreg::B_FC0_BW_INV, sco_comp, error,
+              "channel FC0 BW inverse SCO mapping") ||
+      !mask32(phyreg::R_BANDEDGE, phyreg::B_BANDEDGE_EN, path_band, error,
+              "channel band edge band enable")) {
     return false;
   }
 
@@ -1225,21 +1254,82 @@ bool Rtw8852aPhy::Impl::set_channel_2g20(std::uint8_t channel, std::string& erro
     }
   }
 
-  // cck_en=true -> clear RXCCA_DIS at BB logical 0x2344 (physical0x12344).
-  if (!mask32(phyreg::R_RXCCA, phyreg::B_RXCCA_DIS, 0, error,
-              "channel 2G RXCCA enable")) {
-    return false;
+  // rtw8852a_set_channel_bb: cck_en = channel <= 14. 2.4G clears
+  // RXCCA_DIS; 5G sets RXCCA_DIS=1 and runs rtw8852a_bbrst_for_rfk:
+  // set P0/P1_TSSI_TRK bit30 -> RSTB_ASYNC all 1,0,1 -> clear both TSSI_TRK
+  // bits -> udelay(1).
+  if (is_2g) {
+    if (!mask32(phyreg::R_RXCCA, phyreg::B_RXCCA_DIS, 0, error,
+                "channel 2G RXCCA enable")) {
+      return false;
+    }
+  } else {
+    if (!mask32(phyreg::R_RXCCA, phyreg::B_RXCCA_DIS, 1, error,
+                "channel 5G RXCCA disable CCK metric") ||
+        !set32(phyreg::R_P0_TSSI_TRK, phyreg::B_P0_TSSI_TRK_EN, error,
+               "channel 5G bbrst_for_rfk P0 TSSI_TRK set") ||
+        !set32(phyreg::R_P1_TSSI_TRK, phyreg::B_P1_TSSI_TRK_EN, error,
+               "channel 5G bbrst_for_rfk P1 TSSI_TRK set") ||
+        !mask32(phyreg::R_RSTB_ASYNC, phyreg::B_RSTB_ASYNC_ALL, 1, error,
+                "channel 5G bbrst_for_rfk reset1") ||
+        !mask32(phyreg::R_RSTB_ASYNC, phyreg::B_RSTB_ASYNC_ALL, 0, error,
+                "channel 5G bbrst_for_rfk reset0") ||
+        !mask32(phyreg::R_RSTB_ASYNC, phyreg::B_RSTB_ASYNC_ALL, 1, error,
+                "channel 5G bbrst_for_rfk release") ||
+        !clr32(phyreg::R_P0_TSSI_TRK, phyreg::B_P0_TSSI_TRK_EN, error,
+               "channel 5G bbrst_for_rfk P0 TSSI_TRK clear") ||
+        !clr32(phyreg::R_P1_TSSI_TRK, phyreg::B_P1_TSSI_TRK_EN, error,
+               "channel 5G bbrst_for_rfk P1 TSSI_TRK clear")) {
+      return false;
+    }
+    delay_us(1);
   }
-  // rtw8852a_spur_elimination: 2.4G channels take the else branch.
-  for (const std::uint32_t address : {phyreg::R_P0_NBIIDX, phyreg::R_P1_NBIIDX}) {
-    const std::uint32_t mask = address == phyreg::R_P0_NBIIDX
-                                   ? phyreg::B_P0_NBIIDX_NOTCH_EN
-                                   : phyreg::B_P1_NBIIDX_NOTCH_EN;
-    if (!mask32(address, mask, 0, error, "channel spur notch disable")) return false;
+  // rtw8852a_spur_elimination: ch153/ch151 special notches; all other
+  // supported 5G and 2.4G channels take the disable/clear else branch.
+  if (channel == 153 || channel == 151) {
+    const std::uint32_t csi_idx = channel == 153 ? 0x7c0u : 0x40u;
+    if (!mask32(phyreg::R_P0_NBIIDX, phyreg::B_P0_NBIIDX_VAL, 0x210, error,
+                "channel spur P0 NBIIDX VAL") ||
+        !mask32(phyreg::R_P1_NBIIDX, phyreg::B_P1_NBIIDX_VAL, 0x210, error,
+                "channel spur P1 NBIIDX VAL") ||
+        !mask32(phyreg::R_SEG0CSI, phyreg::B_SEG0CSI_IDX, csi_idx, error,
+                "channel spur SEG0CSI IDX") ||
+        !mask32(phyreg::R_P0_NBIIDX, phyreg::B_P0_NBIIDX_NOTCH_EN, 1, error,
+                "channel spur P0 notch enable") ||
+        !mask32(phyreg::R_P1_NBIIDX, phyreg::B_P1_NBIIDX_NOTCH_EN, 1, error,
+                "channel spur P1 notch enable") ||
+        !mask32(phyreg::R_SEG0CSI_EN, phyreg::B_SEG0CSI_EN, 1, error,
+                "channel spur CSI enable")) {
+      return false;
+    }
+  } else if (channel == 155) {
+    // Not a legal 20MHz primary on this chip, but keep the Linux branch for
+    // completeness if a wider-channel caller later supplies central_ch=155.
+    if (!mask32(phyreg::R_P0_NBIIDX, phyreg::B_P0_NBIIDX_VAL, 0x2d0, error,
+                "channel spur P0 NBIIDX VAL ch155") ||
+        !mask32(phyreg::R_P1_NBIIDX, phyreg::B_P1_NBIIDX_VAL, 0x2d0, error,
+                "channel spur P1 NBIIDX VAL ch155") ||
+        !mask32(phyreg::R_SEG0CSI, phyreg::B_SEG0CSI_IDX, 0x740, error,
+                "channel spur SEG0CSI IDX ch155") ||
+        !mask32(phyreg::R_P0_NBIIDX, phyreg::B_P0_NBIIDX_NOTCH_EN, 1, error,
+                "channel spur P0 notch enable ch155") ||
+        !mask32(phyreg::R_P1_NBIIDX, phyreg::B_P1_NBIIDX_NOTCH_EN, 1, error,
+                "channel spur P1 notch enable ch155") ||
+        !mask32(phyreg::R_SEG0CSI_EN, phyreg::B_SEG0CSI_EN, 1, error,
+                "channel spur CSI enable ch155")) {
+      return false;
+    }
+  } else {
+    for (const std::uint32_t address : {phyreg::R_P0_NBIIDX, phyreg::R_P1_NBIIDX}) {
+      const std::uint32_t mask = address == phyreg::R_P0_NBIIDX
+                                     ? phyreg::B_P0_NBIIDX_NOTCH_EN
+                                     : phyreg::B_P1_NBIIDX_NOTCH_EN;
+      if (!mask32(address, mask, 0, error, "channel spur notch disable")) return false;
+    }
+    if (!mask32(phyreg::R_SEG0CSI_EN, phyreg::B_SEG0CSI_EN, 0, error,
+                "channel spur CSI disable")) return false;
   }
-  if (!mask32(phyreg::R_SEG0CSI_EN, phyreg::B_SEG0CSI_EN, 0, error,
-              "channel spur CSI disable") ||
-      !mask32(phyreg::R_MAC_PIN_SEL, phyreg::B_CH_IDX_SEG0, channel, error,
+  if (!mask32(phyreg::R_MAC_PIN_SEL, phyreg::B_CH_IDX_SEG0, channel, error,
               "channel MAC pin primary channel") ||
       !mask32(phyreg::R_RSTB_ASYNC, phyreg::B_RSTB_ASYNC_ALL, 1, error,
               "channel BB reset toggle 1") ||
@@ -1251,12 +1341,18 @@ bool Rtw8852aPhy::Impl::set_channel_2g20(std::uint8_t channel, std::string& erro
   }
 
   // Linux __rtw89_set_channel: chip->ops->set_channel -> chip->ops->set_txpwr
-  // -> rtw89_chip_set_channel_done (set_channel_help exit).  Apply the AX
-  // 2.4G/20MHz static-default TX power plan while the channel helper is still
-  // in its entered state; PPDU/ADC/TXPW continuous are restored below.
-  if (!txpwr_apply_2g20(channel, error)) {
-    error = "rtw8852a_set_txpwr: " + error;
-    return false;
+  // -> rtw89_chip_set_channel_done (set_channel_help exit).  Apply the verified
+  // AX 2.4G/20MHz static-default TX power plan while the channel helper is
+  // still in its entered state; PPDU/ADC/TXPW continuous are restored below.
+  // 5G currently has no ported TXPWR plan: keep it RX-monitor-only and do not
+  // write 2.4G power values as if they were valid for 5G. Callers must gate TX.
+  if (is_2g) {
+    if (!txpwr_apply_2g20(channel, error)) {
+      error = "rtw8852a_set_txpwr: " + error;
+      return false;
+    }
+  } else if (log) {
+    log("rtw8852a: WARNING 5GHz RX-only tune: 5GHz TXPWR plan not ported; TXPWR registers not applied for this band, TX must remain disabled");
   }
 
   // ---- set_channel_help(enter=false) ----
@@ -1288,10 +1384,16 @@ bool Rtw8852aPhy::Impl::set_channel_2g20(std::uint8_t channel, std::string& erro
 
   // Readback summary; values are diagnostics, errors above are authoritative.
   std::uint32_t cfa = 0, cfb = 0, fc0bw = 0, pin = 0;
+  std::uint32_t bandedge = 0, tia = 0, p1mode = 0, rxcca = 0, txratechk = 0;
   const bool diag = rf_read(kRfPathA, phyreg::RR_CFGCH, cfa, error) &&
                     rf_read(kRfPathB, phyreg::RR_CFGCH, cfb, error) &&
                     rd32(phyreg::R_FC0_BW, fc0bw, error, "channel FC0_BW readback") &&
-                    rd32(phyreg::R_MAC_PIN_SEL, pin, error, "channel MAC_PIN_SEL readback");
+                    rd32(phyreg::R_MAC_PIN_SEL, pin, error, "channel MAC_PIN_SEL readback") &&
+                    rd32(phyreg::R_BANDEDGE, bandedge, error, "channel BANDEDGE readback") &&
+                    rd32(phyreg::R_PATH0_TIA_ERR_G1, tia, error, "channel TIA readback") &&
+                    rd32(phyreg::R_P1_MODE, p1mode, error, "channel P1_MODE readback") &&
+                    rd32(phyreg::R_RXCCA, rxcca, error, "channel RXCCA readback") &&
+                    mac_rd32(phyreg::R_AX_TXRATE_CHK, txratechk, error, "channel TXRATE_CHK readback");
   if (!diag) {
     error = "channel post-tune readback: " + error;
     return false;
@@ -1299,11 +1401,17 @@ bool Rtw8852aPhy::Impl::set_channel_2g20(std::uint8_t channel, std::string& erro
   if (log) {
     std::ostringstream out;
     out << "rtw8852a: set_channel complete: channel=" << unsigned(channel)
-        << " width=20MHz primary=" << unsigned(channel)
-        << " central=" << unsigned(channel) << " RF_CFGCH_A=" << hex32(cfa)
+        << " band=" << (is_2g ? "2.4GHz" : "5GHz") << " width=20MHz primary=" << unsigned(channel)
+        << " central=" << unsigned(channel) << " sco_comp=" << sco_comp
+        << " RF_CFGCH_A=" << hex32(cfa)
         << " RF_CFGCH_B=" << hex32(cfb) << " FC0_BW=" << hex32(fc0bw)
+        << " FC0_BW_INV=" << hex32(fc0bw & phyreg::B_FC0_BW_INV)
+        << " BANDEDGE=" << hex32(bandedge) << " TIA_G1=" << hex32(tia)
+        << " P1_MODE=" << hex32(p1mode) << " RXCCA=" << hex32(rxcca)
+        << " TXRATE_CHK=" << hex32(txratechk)
         << " MAC_PIN_SEL=" << hex32(pin)
-        << " RFK/channel-cal skipped (next-stage risk)";
+        << (is_2g ? " TXPWR=2G20-static-default RFK=separate"
+                  : " TXPWR=NOT_APPLIED(RX-only) TX=DISABLED RFK=rx_dck-only-by-device");
     log(out.str());
   }
   return true;
@@ -1814,8 +1922,8 @@ bool Rtw8852aPhy::read_rf_register(std::uint8_t path, std::uint32_t address,
   return impl_->rf_read(path, address, value, error);
 }
 
-bool Rtw8852aPhy::set_channel(std::uint8_t channel, std::uint8_t width_mhz,
-                              std::string& error) {
+bool Rtw8852aPhy::set_channel(rtw89::Band band, std::uint8_t channel,
+                              std::uint8_t width_mhz, std::string& error) {
   if (!impl_ || !initialized_) {
     error = "RTL8852AE channel tune requires a completed PHY initialization";
     return false;
@@ -1826,7 +1934,7 @@ bool Rtw8852aPhy::set_channel(std::uint8_t channel, std::uint8_t width_mhz,
     return false;
   }
   error.clear();
-  return impl_->set_channel_2g20(channel, error);
+  return impl_->set_channel_20(band, channel, error);
 }
 
 bool Rtw8852aPhy::configure_monitor_rx(bool enable, std::string& error) {

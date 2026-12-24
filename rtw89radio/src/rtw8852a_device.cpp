@@ -261,11 +261,18 @@ bool Rtw8852aDevice::set_channel(rtw89::Band band, int primary, int center,
   }
   auto ch = rtw89::make_channel(band, primary, center, width_mhz);
   if (!ch) { error = "unsupported channel/center/width"; return false; }
-  if (band != rtw89::Band::Ghz2 || width_mhz != 20 || primary < 1 || primary > 13) {
-    error = "M1 supports only 2.4GHz channels 1..13 at 20MHz";
-    return false;
+  if (width_mhz != 20) {
+    error = "only 20MHz channel width is supported"; return false;
   }
-  if (impl_->channel_ready && impl_->channel && impl_->channel->primary == ch->primary) {
+  const bool is_2g = band == rtw89::Band::Ghz2;
+  if (is_2g && (primary < 1 || primary > 13)) {
+    error = "M1 2.4GHz supports channels 1..13 at 20MHz"; return false;
+  }
+  if (!is_2g && band != rtw89::Band::Ghz5) {
+    error = "only 2.4GHz and 5GHz bands are supported"; return false;
+  }
+  if (impl_->channel_ready && impl_->channel && impl_->channel->primary == ch->primary &&
+      impl_->channel->band == ch->band) {
     impl_->channel = ch;
     return true;
   }
@@ -273,21 +280,41 @@ bool Rtw8852aDevice::set_channel(rtw89::Band band, int primary, int center,
     error = "cannot change channel while TX completions are pending";
     return false;
   }
-  if (!impl_->phy->set_channel(static_cast<std::uint8_t>(primary), 20, error)) {
+  // Fail-safe: before touching a 5G RX-only tune, make the low-level TX gate
+  // reject submissions even if a later PHY/RFK step returns an error half-way.
+  if (!is_2g && impl_->tx) impl_->tx->set_tx_allowed(false);
+  impl_->channel_ready = false;
+  if (!impl_->phy->set_channel(band, static_cast<std::uint8_t>(primary), 20, error)) {
     impl_->fail_log("set_channel", error); return false;
   }
-  if (!rtw8852a_rfk_channel(*impl_->phy, impl_->proxy, impl_->logger, error, impl_->state)) {
-    impl_->fail_log("RFK channel", error); return false;
+  if (is_2g) {
+    if (!rtw8852a_rfk_channel(*impl_->phy, impl_->proxy, impl_->logger, error, impl_->state)) {
+      impl_->fail_log("RFK channel", error); return false;
+    }
+    if (impl_->tx) impl_->tx->set_tx_allowed(true);
+    // Readback confirmation before monitor/TX, equivalent to probe stage3:
+    // scoreboard/GNT/ctrl-path/PLT are still retained after RFK channel tuning.
+    rtw8852a_coex_log_status(impl_->proxy, "AX M1 post-RFK-channel", impl_->logger);
+    rtw8852a_grant_diag_log_status(impl_->proxy, Rtw8852aGrantDiag::WOnly,
+                                   "AX M1 post-RFK-channel/pre-TX confirm", impl_->logger);
+  } else {
+    // Initial 5G bring-up is strictly RX monitor: run only non-TX RX DCK/AFE.
+    // The default full channel RFK includes IQK/TSSI/DPK TX/PA activity and is
+    // deliberately not invoked here. 5G TXPWR/TPC plan is not ported yet, so
+    // TX remains disabled by both check above and Rtw8852aDevice::transmit.
+    impl_->log("rtw8852a: 5GHz RX-only: skipping IQK/TSSI/DPK; running only RX DCK channel calibration");
+    if (!rtw8852a_rfk_channel_rx_only(*impl_->phy, impl_->proxy, impl_->logger, error)) {
+      impl_->fail_log("RFK channel RX-only (RX DCK)", error); return false;
+    }
+    if (impl_->tx) impl_->tx->set_tx_allowed(false);
+    rtw8852a_coex_log_status(impl_->proxy, "AX 5GHz RX-only post-RXDCK", impl_->logger);
+    impl_->log("rtw8852a: WARNING 5GHz RX-only channel active: 5GHz TXPWR/calibration not ported; daemon TX submissions will be rejected without touching TX hardware");
   }
-  // Readback confirmation before monitor/TX, equivalent to probe stage3:
-  // scoreboard/GNT/ctrl-path/PLT are still retained after RFK channel tuning.
-  rtw8852a_coex_log_status(impl_->proxy, "AX M1 post-RFK-channel", impl_->logger);
-  rtw8852a_grant_diag_log_status(impl_->proxy, Rtw8852aGrantDiag::WOnly,
-                                 "AX M1 post-RFK-channel/pre-TX confirm", impl_->logger);
   impl_->channel = ch;
   impl_->channel_ready = true;
-  impl_->log("rtw8852a: M1 channel ready primary=" + std::to_string(primary) +
-             " center=" + std::to_string(int(ch->center)) + " bandwidth=20MHz band=2.4GHz");
+  impl_->log("rtw8852a: M1/M3 channel ready primary=" + std::to_string(primary) +
+             " center=" + std::to_string(int(ch->center)) + " bandwidth=20MHz band=" +
+             (is_2g ? "2.4GHz" : "5GHz") + (is_2g ? " TX=enabled(2.4G static TXPWR)" : " TX=DISABLED(RX-only)"));
   return true;
 }
 
@@ -346,6 +373,8 @@ Rtw8852aDevice::TxResult Rtw8852aDevice::transmit(
     error = "transmit requires completed M1 device initialization"; return TxResult::Failed;
   }
   if (!impl_->channel_ready) return invalid("channel not configured");
+  if (impl_->channel && impl_->channel->band == rtw89::Band::Ghz5)
+    return invalid("TX is disabled on 5GHz RX-only channel (no 5GHz TXPWR/calibration plan)");
   if (frame.size() < 24) return invalid("frame shorter than 24 bytes");
   if (frame.size() > kDataTxMaxFrameBytes)
     return invalid("frame length " + std::to_string(frame.size()) + " exceeds M2 limit " +

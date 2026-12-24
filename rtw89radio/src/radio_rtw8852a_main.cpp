@@ -148,6 +148,16 @@ bool has_valid_trailing_fcs(std::span<const std::uint8_t> frame) {
 
 struct PendingCmd { std::uint16_t type = 0; std::vector<std::uint8_t> payload; };
 
+bool valid_channel(int channel) {
+  if (channel >= 1 && channel <= 13) return true;
+  return channel > 14 &&
+         rtw89::make_channel(rtw89::Band::Ghz5, channel, 0, 20).has_value();
+}
+
+rtw89::Band band_for_channel(int channel) {
+  return channel <= 14 ? rtw89::Band::Ghz2 : rtw89::Band::Ghz5;
+}
+
 struct Options {
   int channel = 6;
   int width = 20;
@@ -160,8 +170,9 @@ void usage() {
   std::fputs(
       "usage: nekodrop-radio-rtw8852a [CHANNEL] [--ch N] [--width 20] [--country CC]\n"
       "                               [--fw-dir DIR] [--log FILE]\n"
-      "  RTL8852AE M1 radio pipe daemon: 2.4GHz channel 1..13, 20MHz, legacy only,\n"
-      "  no Block Ack/A-MPDU/AMSDU, no SHM (pure \\\\.\\pipe\\winawdl-radio v3).\n", stderr);
+      "  RTL8852AE M1/M2/M3 radio pipe daemon: 20MHz legacy, no BA/AMSDU, no SHM.\n"
+      "  2.4GHz channels 1..13: full RX+TX (verified). 5GHz channels 36..64,\n"
+      "  100..144,149..165 (20MHz): RX-monitor-only, TX rejected (no 5GHz TXPWR plan).\n", stderr);
 }
 
 bool parse_options(int argc, char** argv, Options& o) {
@@ -173,7 +184,7 @@ bool parse_options(int argc, char** argv, Options& o) {
     if (a == "--ch") {
       if (channel_set || !need_value()) return false;
       const int ch = decimal_arg(argv[i]);
-      if (ch < 1 || ch > 13) return false;
+      if (!valid_channel(ch)) return false;
       o.channel = ch; channel_set = true;
     } else if (a == "--width") {
       if (!need_value()) return false;
@@ -192,13 +203,13 @@ bool parse_options(int argc, char** argv, Options& o) {
       o.log_path = std::filesystem::path(argv[i]);
     } else if (!a.empty() && a[0] != '-' && !channel_set) {
       const int ch = decimal_arg(argv[i]);
-      if (ch < 1 || ch > 13) return false;
+      if (!valid_channel(ch)) return false;
       o.channel = ch; channel_set = true;
     } else {
       return false;
     }
   }
-  return o.channel >= 1 && o.channel <= 13 && o.width == 20;
+  return valid_channel(o.channel) && o.width == 20;
 }
 
 } // namespace
@@ -248,7 +259,7 @@ int main(int argc, char** argv) {
   if (!device.load_firmware(fw_dir, err)) return fail_bringup("firmware", err);
   if (!device.start_mac_phy(err)) return fail_bringup("MAC/PHY/coex/RFK init", err);
   if (!device.set_regulatory_domain(options.country, err)) return fail_bringup("regulatory", err);
-  if (!device.set_channel(rtw89::Band::Ghz2, options.channel, 0, 20, err))
+  if (!device.set_channel(band_for_channel(options.channel), options.channel, 0, 20, err))
     return fail_bringup("channel", err);
   if (!device.set_monitor_rx(true, err)) return fail_bringup("monitor RX", err);
   if (g_stop.load()) return shutdown(false);
@@ -322,8 +333,10 @@ int main(int argc, char** argv) {
 
   log_line("event: channel " + std::to_string(active_ch) + " active");
   log_line("M1/M2 AX radio profile: channel=" + std::to_string(active_ch) +
+           " band=" + (active_ch <= 14 ? "2.4GHz" : "5GHz") +
            " width=20MHz legacy-only no-BA no-SHM; default coex=0x7ef + WONLY grant; "
-           "M2 max_frame=4095 (4096B DMA page) QoS-Data-subtype8 TID0/TID3 BE_0/ACH0 normal-ACK");
+           "M2 max_frame=4095 (4096B DMA page) QoS-Data-subtype8 TID0/TID3 BE_0/ACH0 normal-ACK" +
+           (active_ch <= 14 ? "; TX enabled" : "; M3 RX-monitor-only, TX DISABLED (no 5GHz TXPWR plan)"));
   log_line("RX radiotap uses -60 dBm placeholder; M1 AX RX descriptor has no measured RSSI");
   log_line("ready on channel " + std::to_string(active_ch) + ", waiting for a client");
 
@@ -364,8 +377,9 @@ int main(int argc, char** argv) {
         if (c.payload.size() != 1) { log_line("ignored malformed SET_CHANNEL length=" + std::to_string(c.payload.size())); continue; }
         const int next_ch = c.payload[0];
         if (next_ch == 0 || next_ch == active_ch) continue; // 0 = AWDL idle schedule entry
-        if (next_ch < 1 || next_ch > 13) {
-          log_line("unsupported channel " + std::to_string(next_ch) + " ignored (M1 only 2.4GHz 1..13/20MHz)");
+        if (!valid_channel(next_ch)) {
+          log_line("unsupported channel " + std::to_string(next_ch) +
+                   " ignored (20MHz supported: 2.4GHz 1..13, 5GHz 36..64/100..144/149..165)");
           continue;
         }
         if (!device.tx_idle()) {
@@ -381,7 +395,7 @@ int main(int argc, char** argv) {
         }
         channel_wait_logged = false;
         std::string ch_err;
-        if (!device.set_channel(rtw89::Band::Ghz2, next_ch, 0, 20, ch_err)) {
+        if (!device.set_channel(band_for_channel(next_ch), next_ch, 0, 20, ch_err)) {
           log_line("channel move to " + std::to_string(next_ch) + " rejected: " + ch_err);
           continue;
         }

@@ -6,6 +6,10 @@
 // non-aggregated MPDUs up to 4095 bytes (legacy PSDU limit; DMA page is 4096B).
 // QoS Data is supported for TID0/TID3 on BE_0/ACH0 only; other TIDs are
 // rejected until ACH1..3 are ported. No Block Ack or A-MSDU.
+// M3 adds 5 GHz 20 MHz RX-monitor-only tuning (channels 36..64,100..144,149..165).
+// While on a 5 GHz channel the device runs only non-TX RX DCK and rejects all TX
+// submissions because no 5 GHz TXPWR/calibration plan is ported yet. Returning
+// to 2.4 GHz restores the original full RFK/TX path.
 #pragma once
 
 #include "rtw8852a_early.h"

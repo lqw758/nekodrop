@@ -2992,6 +2992,18 @@ bool rtw8852a_rfk_channel(Rtw8852aPhy& phy, RegProxy& proxy, const Logger& log,
                               rtw8852a_rfk_tssi_calib_from_efuse(state.efuse, state.phycap_fields));
 }
 
+bool rtw8852a_rfk_channel_rx_only(Rtw8852aPhy& phy, RegProxy& proxy,
+                                  const Logger& log, std::string& error) {
+  Rtw8852aRfk rfk(phy, proxy, log);
+  Rtw8852aRfkOptions options = rfk.options();
+  options.channel_rx_dck = true;
+  options.channel_iqk = false;
+  options.channel_tssi = false;
+  options.channel_dpk = false;
+  rfk.set_options(options);
+  return rfk.channel(error);
+}
+
 // ---------------------------------------------------------------------------
 // Table access + offline selftest
 // ---------------------------------------------------------------------------
