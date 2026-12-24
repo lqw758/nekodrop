@@ -40,6 +40,8 @@ $probe = Join-Path $build 'rtw89probe.exe'
 if (-not (Test-Path $probe)) { throw "expected probe missing: $probe" }
 $radio = Join-Path $build 'nekodrop-radio-rtw89.exe'
 if (-not (Test-Path $radio)) { throw "expected daemon missing: $radio" }
+$radio8852 = Join-Path $build 'nekodrop-radio-rtw8852a.exe'
+if (-not (Test-Path $radio8852)) { throw "expected RTL8852AE daemon missing: $radio8852" }
 
 $fwDest = Join-Path $build 'firmware'
 New-Item -ItemType Directory -Force $fwDest | Out-Null
