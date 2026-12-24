@@ -112,6 +112,23 @@ bool set_trx_mask(const Rtw8852aCoexRfWrite& rf, std::uint8_t path, std::uint32_
   if (!rf(path, 0xef, 0xfffffu, 0u, e)) return fail(e, std::string("COEX ") + what + " RR_LUTWE close failed: " + e);
   return true;
 }
+std::string group_names(std::uint16_t groups) {
+  struct G { std::uint16_t bit; const char* name; };
+  static constexpr G all[] = {
+      {kCoexGroupGpioMux, "GPIO_MUX"}, {kCoexGroupPtaWlTxEn, "PTA_WL_TX_EN"},
+      {kCoexGroupBtcModeCfg, "BTC_MODE_CFG"}, {kCoexGroupCsrStats, "CSR_STATS"},
+      {kCoexGroupCcaCfg, "CCA_CFG"}, {kCoexGroupRspChk, "RSP_CHK"},
+      {kCoexGroupWlPriority, "WL_PRIORITY"}, {kCoexGroupBreakTable, "BREAK_TABLE"},
+      {kCoexGroupRfWlSel, "RF_WLSEL"}, {kCoexGroupRfTrxMask, "RF_TRX_MASK"},
+      {kCoexGroupLteSwCfg, "LTE_SW_CFG"}};
+  std::string out;
+  for (const auto& g : all) {
+    if (!(groups & g.bit)) continue;
+    if (!out.empty()) out += ',';
+    out += g.name;
+  }
+  return out.empty() ? "NONE" : out;
+}
 } // namespace
 
 Rtw8852aCoexStatus rtw8852a_coex_read_status(Rtw89Proxy& p) {
@@ -174,87 +191,130 @@ void rtw8852a_coex_poweron(Rtw89Proxy& proxy, const Rtw8852aCoexLog& log) {
 
 bool rtw8852a_coex_init(Rtw89Proxy& proxy, std::uint8_t rfe_type,
                         const Rtw8852aCoexRfWrite& rf_write,
-                        std::string& error, const Rtw8852aCoexLog& log) {
+                        std::string& error, const Rtw8852aCoexLog& log,
+                        std::uint16_t groups) {
   error.clear();
+  if (groups & ~kCoexGroupAll)
+    return fail(error, "COEX init groups mask contains unknown bits: 0x" + hx(groups, 4) + " allowed=0x07ff");
+  auto on = [&](std::uint16_t bit) { return (groups & bit) != 0; };
   if (!rf_write) return fail(error, "COEX init requires RF write callback (PHY not ready)");
-  if (log) rtw8852a_coex_log_status(proxy, "pre-coex_init", log);
+  if (log) {
+    rtw8852a_coex_log_status(proxy, "pre-coex_init", log);
+    std::ostringstream line;
+    line << "rtw8852a: COEX init begin groups=0x" << hx(groups, 3) << " enabled=" << group_names(groups)
+         << " (fine-grained bisection; disabled families receive zero writes)";
+    log(line.str());
+  }
 
   // ---- rtw8852a_btc_set_rfe: RFE1 is odd => 2 antennas => SHARED ----
   const unsigned ant_num = rfe_type > 0 ? ((rfe_type % 2u) ? 2u : 3u) : 2u;
   const bool shared_ant = ant_num == 2;
 
   // ---- rtw89_mac_coex_init, RTW89_MAC_AX_COEX_RTK_MODE + INNER ----
-  // write8_set(R_AX_GPIO_MUXCFG, B_AX_ENBT=bit5)
-  if (!rmw8(proxy, kGpioMuxCfg, 0, 0x20u, error, "PTA GPIO ENBT")) return false;
-  // write8_set(R_AX_BTC_FUNC_EN, B_AX_PTA_WL_TX_EN=bit1)
-  if (!rmw8(proxy, kRaxBtcFuncEn, 0, 0x02u, error, "PTA_WL_TX_EN")) return false;
-  // write8_set(R_AX_BT_COEX_CFG_2+1, B_AX_GNT_BT_POLARITY>>8 = byte bit0)
-  if (!rmw8(proxy, kRaxBtCoexCfg2 + 1, 0, 0x01u, error, "GNT_BT_POLARITY byte1")) return false;
-  // write8_set(R_AX_CSR_MODE, STATIS_BT_EN bit2 | WL_ACT_MSK bit3)
-  if (!rmw8(proxy, kRaxCsrMode, 0, 0x0cu, error, "CSR_MODE STATIS_BT_EN|WL_ACT_MSK")) return false;
-  // write8_set(R_AX_CSR_MODE+2, BT_CNT_RST>>16 = byte bit0)
-  if (!rmw8(proxy, kRaxCsrMode + 2, 0, 0x01u, error, "CSR_MODE BT_CNT_RST byte2")) return false;
-  // write8_clr(R_AX_TRXPTCL_RESP_0+3, RSP_CHK_BTCCA>>24 = byte bit1)
-  if (!rmw8(proxy, kTrxptclResp0 + 3, 0x02u, 0, error, "clear RSP_CHK_BTCCA byte3")) return false;
-  // CCA_CFG_0: set BTCCA_EN bit5, clear BTCCA_BRK_TXOP_EN bit9.
-  if (!rmw16(proxy, kCcaCfg0, 0x0200u, 0x0020u, error, "CCA_CFG_0 BTCCA_EN/BRK_TXOP")) return false;
-
-  // LTE indirect: read R_AX_LTE_SW_CFG_2, retain only B_AX_WL_RX_CTRL bit8, write back.
-  bool lte_ready = false;
-  std::uint32_t lte_sw_cfg2 = 0;
-  if (!lte_read(proxy, kRaxLteSwCfg2, lte_sw_cfg2, error, lte_ready, "LTE_SW_CFG_2 read")) return false;
-  const std::uint32_t lte_before = lte_sw_cfg2;
-  lte_sw_cfg2 &= 0x00000100u;
-  bool lte_write_ready = false;
-  if (!lte_write(proxy, kRaxLteSwCfg2, lte_sw_cfg2, error, lte_write_ready, "LTE_SW_CFG_2 write")) return false;
-  if (!lte_ready || !lte_write_ready) {
-    if (log) log(std::string("rtw8852a: WARNING COEX LTE ready poll timed out (read_ready=") +
-                 (lte_ready ? "1" : "0") + " write_ready=" + (lte_write_ready ? "1" : "0") +
-                 ", 50ms each); Linux would return error here; continuing deterministic PTA programming");
+  // group 0: GPIO_MUXCFG(0x40) ENBT, RTK BTMODE, and GPIO_MUXCFG+1 direction.
+  if (on(kCoexGroupGpioMux)) {
+    if (!rmw8(proxy, kGpioMuxCfg, 0, 0x20u, error, "PTA GPIO ENBT")) return false;
+  }
+  // group 1: R_AX_BTC_FUNC_EN(0xDA20) |= PTA_WL_TX_EN bit1.
+  if (on(kCoexGroupPtaWlTxEn)) {
+    if (!rmw8(proxy, kRaxBtcFuncEn, 0, 0x02u, error, "PTA_WL_TX_EN")) return false;
+  }
+  // group 2: polarity byte, then later TDMA/CFG5 rate/mode.
+  if (on(kCoexGroupBtcModeCfg)) {
+    if (!rmw8(proxy, kRaxBtCoexCfg2 + 1, 0, 0x01u, error, "GNT_BT_POLARITY byte1")) return false;
+  }
+  // group 3: CSR_MODE low byte B_AX_STATIS_BT_EN bit2 | B_AX_WL_ACT_MSK bit3.
+  if (on(kCoexGroupCsrStats)) {
+    if (!rmw8(proxy, kRaxCsrMode, 0, 0x0cu, error, "CSR_MODE STATIS_BT_EN|WL_ACT_MSK")) return false;
+  }
+  // group 3: R_AX_CSR_MODE+2(0xDA42) |= BT_CNT_RST>>16 (byte bit0).
+  if (on(kCoexGroupCsrStats)) {
+    if (!rmw8(proxy, kRaxCsrMode + 2, 0, 0x01u, error, "CSR_MODE BT_CNT_RST byte2")) return false;
+  }
+  // group 5: clear RSP_CHK_BTCCA (bit25) via byte 0xCC07 bit1.
+  if (on(kCoexGroupRspChk)) {
+    if (!rmw8(proxy, kTrxptclResp0 + 3, 0x02u, 0, error, "clear RSP_CHK_BTCCA byte3")) return false;
+  }
+  // group 4: CCA_CFG_0 set BTCCA_EN bit5, clear BTCCA_BRK_TXOP_EN bit9.
+  if (on(kCoexGroupCcaCfg)) {
+    if (!rmw16(proxy, kCcaCfg0, 0x0200u, 0x0020u, error, "CCA_CFG_0 BTCCA_EN/BRK_TXOP")) return false;
   }
 
-  // pta_mode=RTK_MODE (MAC_AX_BT_MODE_0_3=0): clear BTMODE bits7:6.
-  if (!rmw8(proxy, kGpioMuxCfg, 0xc0u, 0, error, "GPIO BTMODE=RTK_MODE")) return false;
-  // TDMA_MODE |= RTK_BT_ENABLE bit0.
-  if (!rmw8(proxy, kRaxTdmaMode, 0, 0x01u, error, "TDMA RTK_BT_ENABLE")) return false;
-  // BT_COEX_CFG_5[5:0] = MAC_AX_RTK_RATE(5).
-  if (!rmw8(proxy, kRaxBtCoexCfg5, 0x3fu, 0x05u, error, "BT_COEX_CFG_5 RTK_RATE=5")) return false;
-  // direction=INNER on GPIO_MUXCFG+1: clear bit2, set bit1.
-  if (!rmw8(proxy, kGpioMuxCfg + 1, 0x04u, 0x02u, error, "GPIO MUXCFG+1 direction INNER")) return false;
-
-  // ---- rtw8852a_btc_init_cfg after rtw89_mac_coex_init ----
-  // btc_set_wl_pri(TX_RESP,true): R_BTC_BT_COEX_MSK_TABLE |= BIT(3).
-  if (!rmw32(proxy, kBtcBtCoexMskTable, 0, 0x08u, error, "WL TX_RESP hi-priority")) return false;
-  // btc_set_wl_pri(BEACON,true): R_AX_WL_PRI_MSK |= BIT(8).
-  if (!rmw32(proxy, kRaxWlPriMsk, 0, 0x100u, error, "WL BEACON hi-priority")) return false;
-
-  // RF gnt debug off: RR_WLSEL(0x02)=0 on both paths, mask0xfffff.
-  for (std::uint8_t path = 0; path < 2; ++path) {
-    if (!rf_write(path, 0x02, 0xfffffu, 0, error)) {
-      return fail(error, "COEX RF RR_WLSEL write failed on path " + std::to_string(path) + ": " + error);
+  // group 10: LTE indirect read-modify-write, retain only B_AX_WL_RX_CTRL bit8.
+  bool lte_ready = false, lte_write_ready = false;
+  std::uint32_t lte_before = 0, lte_sw_cfg2 = 0;
+  if (on(kCoexGroupLteSwCfg)) {
+    if (!lte_read(proxy, kRaxLteSwCfg2, lte_sw_cfg2, error, lte_ready, "LTE_SW_CFG_2 read")) return false;
+    lte_before = lte_sw_cfg2;
+    lte_sw_cfg2 &= 0x00000100u;
+    if (!lte_write(proxy, kRaxLteSwCfg2, lte_sw_cfg2, error, lte_write_ready, "LTE_SW_CFG_2 write")) return false;
+    if (!lte_ready || !lte_write_ready) {
+      if (log) log(std::string("rtw8852a: WARNING COEX LTE ready poll timed out (read_ready=") +
+                   (lte_ready ? "1" : "0") + " write_ready=" + (lte_write_ready ? "1" : "0") +
+                   ", 50ms each); Linux would return error here; continuing deterministic PTA programming");
     }
   }
-  // TRX mask table.  BTC_BT_SS_GROUP=0, BTC_BT_TX_GROUP=2.
-  // RFE1=>shared: A S0 group=0x5ff, B S1 group=0x5ff, A TX group=0x5ff.
-  // Dedicated/3-ant branch: A/B SS group=0x5df only.
-  if (shared_ant) {
-    if (!set_trx_mask(rf_write, 0, 0, 0x5ffu, error, "RF path A BT_SS_GROUP")) return false;
-    if (!set_trx_mask(rf_write, 1, 0, 0x5ffu, error, "RF path B BT_SS_GROUP")) return false;
-    if (!set_trx_mask(rf_write, 0, 2, 0x5ffu, error, "RF path A BT_TX_GROUP")) return false;
-  } else {
-    if (!set_trx_mask(rf_write, 0, 0, 0x5dfu, error, "RF path A BT_SS_GROUP(3-ant)")) return false;
-    if (!set_trx_mask(rf_write, 1, 0, 0x5dfu, error, "RF path B BT_SS_GROUP(3-ant)")) return false;
+
+  // group 0: pta_mode=RTK_MODE => clear GPIO_MUXCFG BTMODE bits7:6.
+  if (on(kCoexGroupGpioMux)) {
+    if (!rmw8(proxy, kGpioMuxCfg, 0xc0u, 0, error, "GPIO BTMODE=RTK_MODE")) return false;
+  }
+  // group 2: TDMA_MODE |= RTK_BT_ENABLE bit0; BT_COEX_CFG_5[5:0]=RTK_RATE(5).
+  if (on(kCoexGroupBtcModeCfg)) {
+    if (!rmw8(proxy, kRaxTdmaMode, 0, 0x01u, error, "TDMA RTK_BT_ENABLE")) return false;
+    if (!rmw8(proxy, kRaxBtCoexCfg5, 0x3fu, 0x05u, error, "BT_COEX_CFG_5 RTK_RATE=5")) return false;
+  }
+  // group 0: direction=INNER on GPIO_MUXCFG+1: clear bit2, set bit1.
+  if (on(kCoexGroupGpioMux)) {
+    if (!rmw8(proxy, kGpioMuxCfg + 1, 0x04u, 0x02u, error, "GPIO MUXCFG+1 direction INNER")) return false;
   }
 
-  // PTA break table then enable BT counters: CSR_MODE |= BT_CNT_RST(16)|STATIS_BT_EN(2).
-  if (!wr32(proxy, kRtcBreakTable, kBtcBreakParam, error, "BTC_BREAK_TABLE")) return false;
-  if (!rmw32(proxy, kRaxCsrMode, 0, (1u << 16) | (1u << 2), error, "CSR_MODE BT_CNT_RST|STATIS_BT_EN")) return false;
+  // ---- rtw8852a_btc_init_cfg after rtw89_mac_coex_init ----
+  // group 6: TX response Hi-Pri at BT_COEX_MSK_TABLE bit3; beacon Hi-Pri at WL_PRI_MSK bit8.
+  if (on(kCoexGroupWlPriority)) {
+    if (!rmw32(proxy, kBtcBtCoexMskTable, 0, 0x08u, error, "WL TX_RESP hi-priority")) return false;
+    if (!rmw32(proxy, kRaxWlPriMsk, 0, 0x100u, error, "WL BEACON hi-priority")) return false;
+  }
+
+  // group 8: RF gnt debug off RR_WLSEL(0x02)=0 on both paths.
+  if (on(kCoexGroupRfWlSel)) {
+    for (std::uint8_t path = 0; path < 2; ++path) {
+      if (!rf_write(path, 0x02, 0xfffffu, 0, error)) {
+        return fail(error, "COEX RF RR_WLSEL write failed on path " + std::to_string(path) + ": " + error);
+      }
+    }
+  }
+  // group 9: TRX mask table.  BTC_BT_SS_GROUP=0, BTC_BT_TX_GROUP=2.
+  if (on(kCoexGroupRfTrxMask)) {
+    if (shared_ant) {
+      if (!set_trx_mask(rf_write, 0, 0, 0x5ffu, error, "RF path A BT_SS_GROUP")) return false;
+      if (!set_trx_mask(rf_write, 1, 0, 0x5ffu, error, "RF path B BT_SS_GROUP")) return false;
+      if (!set_trx_mask(rf_write, 0, 2, 0x5ffu, error, "RF path A BT_TX_GROUP")) return false;
+    } else {
+      if (!set_trx_mask(rf_write, 0, 0, 0x5dfu, error, "RF path A BT_SS_GROUP(3-ant)")) return false;
+      if (!set_trx_mask(rf_write, 1, 0, 0x5dfu, error, "RF path B BT_SS_GROUP(3-ant)")) return false;
+    }
+  }
+
+  // group 7: PTA break table.
+  if (on(kCoexGroupBreakTable)) {
+    if (!wr32(proxy, kRtcBreakTable, kBtcBreakParam, error, "BTC_BREAK_TABLE")) return false;
+  }
+  // group 3: enable BT counters: CSR_MODE |= BT_CNT_RST(16)|STATIS_BT_EN(2).
+  if (on(kCoexGroupCsrStats)) {
+    if (!rmw32(proxy, kRaxCsrMode, 0, (1u << 16) | (1u << 2), error, "CSR_MODE BT_CNT_RST|STATIS_BT_EN")) return false;
+  }
 
   if (log) {
     std::ostringstream out;
-    out << "rtw8852a: COEX init complete (Linux btc_ntfy_init deterministic MAC/RF subset): rfe_type=0x"
-        << hx(rfe_type, 2) << " ant_num=" << ant_num << " ant_type=" << (shared_ant ? "SHARED" : "DEDICATED_3ANT")
-        << " pta_mode=RTK_MODE direction=INNER LTE_SW_CFG_2 " << hx(lte_before) << "->" << hx(lte_sw_cfg2)
+    out << "rtw8852a: COEX init pass complete groups=0x" << hx(groups, 3)
+        << " enabled=" << group_names(groups)
+        << " source=Linux btc_ntfy_init deterministic MAC/RF subset rfe_type=0x" << hx(rfe_type, 2)
+        << " ant_num=" << ant_num << " ant_type=" << (shared_ant ? "SHARED" : "DEDICATED_3ANT");
+    if (on(kCoexGroupGpioMux) || on(kCoexGroupBtcModeCfg))
+      out << " pta_mode=RTK_MODE direction=INNER";
+    out << " LTE_SW_CFG_2 " << hx(lte_before) << "->" << hx(lte_sw_cfg2)
+        << " LTE_group=" << (on(kCoexGroupLteSwCfg) ? "on" : "off")
         << " LTE_ready read/write=" << (lte_ready ? 1 : 0) << '/' << (lte_write_ready ? 1 : 0)
         << " host_btc_fw_h2c=not_implemented";
     log(out.str());
@@ -262,6 +322,179 @@ bool rtw8852a_coex_init(Rtw89Proxy& proxy, std::uint8_t rfe_type,
   }
   error.clear();
   return true;
+}
+
+
+// ===================== opt-in zero-H2C grant diagnostic =====================
+// Values below are checked against the pinned Linux snapshot:
+//   scoreboard: mac.c:6690-6707 + coex.c:835-853,7439-7474,9491-9492
+//   WONLY GNT:  coex.c:3960-4065 -> mac.c:6572-6609; reg.h:3773-3794
+//   ctrl path:  coex.c:5980-5993 -> mac.c:6719-6727; reg.h:120-126
+//   PLUT:       coex.c:5906-5935 -> mac.c:6665-6688; reg.h:2623-2635
+namespace {
+constexpr std::uint32_t kRaxScoreboard = 0x00AC;
+constexpr std::uint32_t kRaxSysSdioCtrl = 0x0070;
+constexpr std::uint32_t kRaxBtPlt = 0xC67C;
+constexpr std::uint32_t kRaxLteSwCfg1 = 0x0038;
+constexpr std::uint32_t kScbdActiveOnBtlog = 0x00004003u; // ACTIVE bit0 | ON bit1 | BTLOG bit14
+constexpr std::uint32_t kGntWonly = 0x77007700u;           // WL SW_CTRL+SW_VAL=1; BT SW_CTRL=1,SW_VAL=0 for S0/S1 RFC/BB
+constexpr std::uint16_t kPltWonly = 0x0111u;               // PLT_EN bit8 | RX/TX GNT_WL bits4/0
+const char* grant_mode_name(Rtw8852aGrantDiag mode) {
+  switch (mode) {
+    case Rtw8852aGrantDiag::None: return "none";
+    case Rtw8852aGrantDiag::Scoreboard: return "scoreboard";
+    case Rtw8852aGrantDiag::WOnly: return "wonly";
+  }
+  return "invalid";
+}
+
+bool apply_scoreboard_diag(Rtw89Proxy& proxy, std::string& error,
+                           const Rtw8852aCoexLog& log) {
+  const auto before = proxy.read32(kRaxScoreboard);
+  if (proxy.failed()) return fail(error, "GRANT scoreboard read 0x00AC failed");
+  // rtw89_mac_cfg_sb: keep FW-side bits[30:24], clear BTGS1 notify bit0, notify TP major.
+  // We are in power-on state (RTW89_FLAG_POWERON set), so notify=0x81.  FIELD_PREP
+  // keeps only FW_MASK bits30:24, so notify bit7 is dropped; B_AX_TOGGLE supplies bit31.
+  std::uint32_t fw = (before >> 24) & 0x7fu;
+  fw &= ~0x1u;      // B_MAC_AX_BTGS1_NOTIFY
+  fw |= 0x81u;      // MAC_AX_NOTIFY_TP_MAJOR; bit7 later discarded by the 7-bit field mask
+  fw &= 0x7fu;
+  const std::uint32_t after_expected = 0x80000000u | (fw << 24) |
+      (kScbdActiveOnBtlog & 0x00ffffffu); // driver mask bits23:0 from wl->scbd
+  if (!wr32(proxy, kRaxScoreboard, after_expected, error, "GRANT scoreboard cfg_sb"))
+    return false;
+  std::this_thread::sleep_for(std::chrono::milliseconds(1)); // Linux fsleep(1000)
+  const auto after = proxy.read32(kRaxScoreboard);
+  if (proxy.failed()) return fail(error, "GRANT scoreboard post-read 0x00AC failed");
+  if (log) {
+    std::ostringstream out;
+    out << "rtw8852a: GRANT scoreboard apply rtw89_mac_cfg_sb(wl_scbd=ACTIVE|ON|BTLOG=0x"
+        << hx(kScbdActiveOnBtlog) << "): SCOREBOARD[00AC] " << hx(before) << "->" << hx(after)
+        << " expected=" << hx(after_expected) << " drv_low24=0x" << hx(after & 0xffffffu, 6)
+        << " toggle(bit31)=" << ((after & 0x80000000u) ? 1 : 0)
+        << " fw_field[30:24]=0x" << hx((after >> 24) & 0x7fu, 2)
+        << " low_match=" << (((after & 0x00ffffffu) == kScbdActiveOnBtlog) ? 1 : 0)
+        << " toggle_match=" << ((after & 0x80000000u) ? 1 : 0);
+    log(out.str());
+    if ((after & 0x00ffffffu) != kScbdActiveOnBtlog || !(after & 0x80000000u))
+      log("rtw8852a: WARNING GRANT scoreboard readback differs from the derived cfg_sb value (BT firmware may update toggle/driver bits; Linux itself only writes+sleeps, it does not verify this readback)");
+  }
+  return true;
+}
+} // namespace
+
+bool rtw8852a_grant_diag_apply(Rtw89Proxy& proxy, Rtw8852aGrantDiag mode,
+                               std::string& error, const Rtw8852aCoexLog& log) {
+  error.clear();
+  if (mode == Rtw8852aGrantDiag::None) {
+    if (log) log("rtw8852a: GRANT diag mode=none (no scoreboard/grant writes)");
+    return true;
+  }
+  if (mode != Rtw8852aGrantDiag::Scoreboard && mode != Rtw8852aGrantDiag::WOnly) {
+    return fail(error, "GRANT diag invalid mode");
+  }
+  if (log) {
+    log(std::string("rtw8852a: GRANT diag begin mode=") + grant_mode_name(mode) +
+        (mode == Rtw8852aGrantDiag::WOnly
+             ? " (zero-H2C WONLY: scoreboard + GNT_WL high/BT low + ctrl-path WL + PLUT WL)"
+             : " (zero-H2C scoreboard ACTIVE|ON|BTLOG only)"));
+  }
+  if (!apply_scoreboard_diag(proxy, error, log)) return false;
+  if (mode == Rtw8852aGrantDiag::Scoreboard) {
+    if (log) log("rtw8852a: GRANT diag scoreboard apply complete (no GNT/ctrl-path/PLUT writes in this mode)");
+    return true;
+  }
+
+  // ---- _set_ant(BTC_ANT_WONLY) / _set_gnt(SW_HI,SW_LO,SW_HI) ----
+  // AX cfg_gnt writes the whole LTE_SW_CFG_1 word, does not preserve other bits.
+  bool pre_ready = false, post_ready = false;
+  std::uint32_t gnt_before = 0, gnt_after = 0;
+  if (!lte_read(proxy, kRaxLteSwCfg1, gnt_before, error, pre_ready, "GRANT pre LTE_SW_CFG_1"))
+    return false;
+  if (log) {
+    std::ostringstream out;
+    out << "rtw8852a: GRANT WONLY LTE_SW_CFG_1[0038] pre=" << hx(gnt_before)
+        << " lte_ready=" << (pre_ready ? 1 : 0)
+        << " target=0x77007700 (WL RFC/BB S0+S1 SW_CTRL=1/SW_VAL=1; BT RFC/BB S0+S1 SW_CTRL=1/SW_VAL=0; no wlan_act on 8852A)";
+    log(out.str());
+  }
+  if (!pre_ready) {
+    if (log) log("rtw8852a: WARNING GRANT LTE pre-read ready poll timed out; proceeding with WONLY write as diagnostic");
+  }
+  bool write_ready = false;
+  if (!lte_write(proxy, kRaxLteSwCfg1, kGntWonly, error, write_ready, "GRANT WONLY LTE_SW_CFG_1"))
+    return false;
+  if (!lte_read(proxy, kRaxLteSwCfg1, gnt_after, error, post_ready, "GRANT post LTE_SW_CFG_1"))
+    return false;
+  if (log) {
+    std::ostringstream out;
+    out << "rtw8852a: GRANT WONLY LTE_SW_CFG_1[0038] post=" << hx(gnt_after)
+        << " target=0x77007700 sw_cfg_readback_match=" << (gnt_after == kGntWonly ? 1 : 0)
+        << " lte_write_ready=" << (write_ready ? 1 : 0) << " lte_read_ready=" << (post_ready ? 1 : 0);
+    log(out.str());
+    if (gnt_after != kGntWonly || !post_ready)
+      log("rtw8852a: WARNING GRANT WONLY LTE_SW_CFG_1 readback does not confirm 0x77007700");
+  }
+
+  // ---- rtw89_chip_cfg_ctrl_path(true): R_AX_SYS_SDIO_CTRL+3 bit2 = 1 ----
+  auto ctrl_before = proxy.read8(kRaxSysSdioCtrl + 3);
+  if (proxy.failed()) return fail(error, "GRANT ctrl path pre-read 0x0073 failed");
+  if (!wr8(proxy, kRaxSysSdioCtrl + 3, static_cast<std::uint8_t>(ctrl_before | 0x04u), error, "GRANT ctrl path WL bit2"))
+    return false;
+  auto ctrl_after = proxy.read8(kRaxSysSdioCtrl + 3);
+  if (proxy.failed()) return fail(error, "GRANT ctrl path post-read 0x0073 failed");
+
+  // ---- _set_bt_plut(GNT_WL, GNT_WL): write16 R_AX_BT_PLT=0x0111 (whole word) ----
+  const auto plt_before = proxy.read16(kRaxBtPlt);
+  if (proxy.failed()) return fail(error, "GRANT PLUT pre-read 0xC67C failed");
+  if (!wr16(proxy, kRaxBtPlt, kPltWonly, error, "GRANT BT_PLT WONLY")) return false;
+  const auto plt_after = proxy.read16(kRaxBtPlt);
+  if (proxy.failed()) return fail(error, "GRANT PLUT post-read 0xC67C failed");
+
+  if (log) {
+    std::ostringstream out;
+    out << "rtw8852a: GRANT WONLY ctrl-path SDIO_CTRL+3[0073] " << hx(ctrl_before, 2) << "->"
+        << hx(ctrl_after, 2) << " bit2=" << ((ctrl_after & 0x04u) ? 1 : 0)
+        << " BT_PLT[C67C] " << hx(plt_before, 4) << "->" << hx(plt_after, 4)
+        << " expected=0x0111 match=" << (plt_after == kPltWonly ? 1 : 0)
+        << " (PLT_EN bit8 | RX_PLT_GNT_WL bit4 | TX_PLT_GNT_WL bit0)";
+    log(out.str());
+    log("rtw8852a: GRANT diag WONLY apply complete (diagnostic SW-forced WL grant; not full BTC firmware coexistence)");
+    if ((ctrl_after & 0x04u) == 0 || plt_after != kPltWonly)
+      log("rtw8852a: WARNING GRANT WONLY ctrl-path/PLT readback does not match target");
+  }
+  error.clear();
+  return true;
+}
+
+void rtw8852a_grant_diag_log_status(Rtw89Proxy& proxy, Rtw8852aGrantDiag mode,
+                                    std::string_view context, const Rtw8852aCoexLog& log) {
+  if (!log || mode == Rtw8852aGrantDiag::None) return;
+  const auto scbd = proxy.read32(kRaxScoreboard);
+  const auto sdio = proxy.read8(kRaxSysSdioCtrl + 3);
+  const auto plt = proxy.read16(kRaxBtPlt);
+  bool lte_ready = false;
+  std::uint32_t gnt = 0;
+  std::string lte_error;
+  const bool lte_ok = lte_read(proxy, kRaxLteSwCfg1, gnt, lte_error, lte_ready, "GRANT status LTE_SW_CFG_1");
+  const bool scbd_ok = (scbd & 0x00ffffffu) == kScbdActiveOnBtlog && (scbd & 0x80000000u) != 0;
+  const bool ctrl_ok = (sdio & 0x04u) != 0;
+  const bool plt_ok = plt == kPltWonly;
+  const bool mmio_ok = !proxy.failed() && lte_ok;
+  const bool gnt_cfg_ok = lte_ok && lte_ready && gnt == kGntWonly;
+  const bool retained = mmio_ok && (mode == Rtw8852aGrantDiag::Scoreboard ? scbd_ok : (scbd_ok && gnt_cfg_ok && ctrl_ok && plt_ok));
+  std::ostringstream out;
+  out << "rtw8852a: GRANT status[" << context << "] mode=" << grant_mode_name(mode)
+      << " SCOREBOARD[00AC]=" << hx(scbd) << " drv_low24=0x" << hx(scbd & 0xffffffu, 6)
+      << " toggle=" << ((scbd & 0x80000000u) ? 1 : 0) << " scoreboard_ok=" << (scbd_ok ? 1 : 0)
+      << " SDIO_CTRL3[0073]=" << hx(sdio, 2) << " bit2=" << ((sdio & 0x04u) ? 1 : 0)
+      << " BT_PLT[C67C]=" << hx(plt, 4) << " expected=0x0111 plt_ok=" << (plt_ok ? 1 : 0)
+      << " LTE_SW_CFG1[0038]=" << (lte_ok ? hx(gnt) : std::string("READ_FAIL"))
+      << " expected=0x77007700 lte_ready=" << (lte_ready ? 1 : 0) << " gnt_sw_cfg_readback_ok=" << (gnt_cfg_ok ? 1 : 0)
+      << " mmio_ok=" << (mmio_ok ? 1 : 0) << " retained=" << (retained ? "yes" : "no")
+      << " (SW_CFG1 confirms software configuration bits only, not directly measured GNT pins)";
+  log(out.str());
+  if (!retained) log("rtw8852a: WARNING GRANT diagnostic state is not fully retained/confirmed at this checkpoint");
 }
 
 } // namespace rtw89::ax

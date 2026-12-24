@@ -43,6 +43,8 @@ constexpr auto kUsage =
     "                        [--rate 6] [--country CC] [--mac 02:..:..:..:..:..] [--no-coex] [--fw-dir DIR] [--log FILE]\n"
     "       rtw8852aprobe tx --qos-null --bssid <AP MAC> [--mac 02:..:..:..:..:..] [--ch 6]\n"
     "                        [--width 20] [--count 1] [--rate 6] [--country CC] [--no-coex] [--fw-dir DIR] [--log FILE]\n"
+    "                        [--coex-minimal MASK]  (mask 0..0x7ff; default 0x7ff all groups; see coex.h bits)\n"
+    "                        [--grant-diag scoreboard|wonly] (opt-in zero-H2C grant diagnostic; default off)\n"
     "       rtw8852aprobe loopback [--allow-no-echo] [--ch 6] [--width 20] [--count 1] [--rate 6]\n"
     "                               [--country CC] [--mac 02:..:..:..:..:..] [--fw-dir DIR] [--log FILE]\n";
 
@@ -721,7 +723,8 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
                   const rtw89::ax::Rtw8852aMacAddress& self_mac, bool broadcast,
                   const std::string& probe_ssid, bool allow_no_echo,
                   bool qos_null, const rtw89::ax::Rtw8852aMacAddress& target_bssid,
-                  bool enable_coex) {
+                  bool enable_coex, std::uint16_t coex_groups,
+                  rtw89::ax::Rtw8852aGrantDiag grant_diag) {
     using namespace std::chrono_literals;
     Rtw89Proxy proxy;
     rtw89::ax::EarlyState state;
@@ -768,7 +771,7 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
                     failure = "MAC readiness default tables: " + error;
                 } else {
                     if (enable_coex) {
-                        log("rtw8852a: COEX stage 1/3 btc_ntfy_poweron after MAC init, before PHY reset/BB/RF tables");
+                        log("rtw8852a: COEX stage 1/3 btc_ntfy_poweron after MAC init, before PHY reset/BB/RF tables (read-only baseline)");
                         rtw89::ax::rtw8852a_coex_poweron(proxy, log);
                     } else {
                         log("rtw8852a: COEX disabled by --no-coex (A/B experiment): skipping poweron notify / coex_init / pre-TX confirm");
@@ -803,8 +806,16 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
                             if (enable_coex) {
                                 log("rtw8852a: COEX stage 2/3 btc_ntfy_init(BTC_MODE_NORMAL) after PHY RF tables, before RFK init");
                                 if (!rtw89::ax::rtw8852a_coex_init(proxy, state.efuse.rfe_type,
-                                                                   coex_rf_write, error, log)) {
+                                                                   coex_rf_write, error, log,
+                                                                   coex_groups)) {
                                     failure = "COEX init: " + error;
+                                    stage_ok = false;
+                                }
+                            }
+                            if (stage_ok && grant_diag != rtw89::ax::Rtw8852aGrantDiag::None) {
+                                log("rtw8852a: GRANT stage after coex_init, before RFK init (zero-H2C opt-in diagnostic)");
+                                if (!rtw89::ax::rtw8852a_grant_diag_apply(proxy, grant_diag, error, log)) {
+                                    failure = "GRANT diag: " + error;
                                     stage_ok = false;
                                 }
                             }
@@ -825,11 +836,20 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
                                 log("rtw8852a: COEX stage 3/3 pre-TX readback confirm after set_channel/RFK/monitor");
                                 rtw89::ax::rtw8852a_coex_log_status(proxy, "pre-TX confirm", log);
                                 const auto cs = rtw89::ax::rtw8852a_coex_read_status(proxy);
-                                if (!cs.pta_wl_tx_en || !cs.enbt || !cs.wl_tx_resp_hi || !cs.wl_beacon_hi) {
-                                    log("rtw8852a: WARNING COEX pre-TX invariant missing (PTA_WL_TX_EN/ENBT/WL_PRI)");
+                                const bool missing_pta = (coex_groups & rtw89::ax::kCoexGroupPtaWlTxEn) && !cs.pta_wl_tx_en;
+                                const bool missing_enbt = (coex_groups & rtw89::ax::kCoexGroupGpioMux) && !cs.enbt;
+                                const bool missing_pri = (coex_groups & rtw89::ax::kCoexGroupWlPriority) &&
+                                    (!cs.wl_tx_resp_hi || !cs.wl_beacon_hi);
+                                if (missing_pta || missing_enbt || missing_pri) {
+                                    log("rtw8852a: WARNING COEX pre-TX invariant missing for an enabled group (PTA_WL_TX_EN/ENBT/WL_PRI); disabled-by-mask bits are expected to read 0");
+                                } else if (coex_groups != rtw89::ax::kCoexGroupAll) {
+                                    log("rtw8852a: COEX pre-TX partial-mask check: no enabled-group readback invariant missing (disabled groups intentionally skipped)");
                                 }
                             } else {
                                 log("rtw8852a: COEX pre-TX confirm skipped (--no-coex A/B)");
+                            }
+                            if (grant_diag != rtw89::ax::Rtw8852aGrantDiag::None) {
+                                rtw89::ax::rtw8852a_grant_diag_log_status(proxy, grant_diag, "pre-TX confirm", log);
                             }
                             const rtw89::ax::Rtw8852aMacAddress broadcast_mac{
                                 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
@@ -1340,6 +1360,9 @@ int wmain(int argc, wchar_t** argv) {
     bool tx_allow_no_echo = false;
     bool tx_qos_null = false;
     bool tx_no_coex = false;
+    bool tx_coex_groups_set = false;
+    std::uint16_t tx_coex_groups = rtw89::ax::kCoexGroupAll;
+    rtw89::ax::Rtw8852aGrantDiag tx_grant_diag = rtw89::ax::Rtw8852aGrantDiag::None;
     bool tx_bssid_set = false;
     rtw89::ax::Rtw8852aMacAddress tx_bssid{};
     unsigned tx_count = 1;
@@ -1436,6 +1459,44 @@ int wmain(int argc, wchar_t** argv) {
         } else if (arg == L"--no-coex") {
             if (tx_no_coex) { std::fputs(kUsage, stderr); return 2; }
             tx_no_coex = true;
+        } else if (arg == L"--coex-minimal") {
+            if (tx_coex_groups_set || ++i == argc) {
+                std::fputs("rtw8852aprobe: --coex-minimal expects MASK once (decimal, hex 0xNNN; allowed 0..0x7ff)\n", stderr);
+                return 2;
+            }
+            const std::wstring raw(argv[i]);
+            if (raw.empty()) { std::fputs("rtw8852aprobe: --coex-minimal mask missing\n", stderr); return 2; }
+            try {
+                std::wstring digits = raw;
+                int base = 10;
+                if (digits.size() > 2 && digits[0] == L'0' && (digits[1] == L'x' || digits[1] == L'X')) {
+                    digits = digits.substr(2);
+                    base = 16;
+                }
+                std::size_t used = 0;
+                const unsigned long parsed = std::stoul(digits, &used, base);
+                if (digits.empty() || used != digits.size() || parsed > rtw89::ax::kCoexGroupAll) {
+                    std::fputs("rtw8852aprobe: --coex-minimal mask must be 0..0x7ff (11 groups)\n", stderr);
+                    return 2;
+                }
+                tx_coex_groups = static_cast<std::uint16_t>(parsed);
+            } catch (const std::exception&) {
+                std::fputs("rtw8852aprobe: --coex-minimal mask parse failed\n", stderr);
+                return 2;
+            }
+            tx_coex_groups_set = true;
+        } else if (arg == L"--grant-diag") {
+            if (tx_grant_diag != rtw89::ax::Rtw8852aGrantDiag::None || ++i == argc) {
+                std::fputs("rtw8852aprobe: --grant-diag expects exactly one of scoreboard|wonly\n", stderr);
+                return 2;
+            }
+            const std::wstring_view mode(argv[i]);
+            if (mode == L"scoreboard") tx_grant_diag = rtw89::ax::Rtw8852aGrantDiag::Scoreboard;
+            else if (mode == L"wonly") tx_grant_diag = rtw89::ax::Rtw8852aGrantDiag::WOnly;
+            else {
+                std::fputs("rtw8852aprobe: --grant-diag expects scoreboard|wonly\n", stderr);
+                return 2;
+            }
         } else if (arg == L"--bssid") {
             if (tx_bssid_set || ++i == argc || !parse_mac_wide(argv[i], tx_bssid)) {
                 std::fputs("rtw8852aprobe: --bssid expects aa:bb:cc:dd:ee:ff\n", stderr); return 2;
@@ -1504,6 +1565,9 @@ int wmain(int argc, wchar_t** argv) {
         (tx_allow_no_echo && command != Command::Loopback) ||
         (tx_qos_null && command != Command::Tx) ||
         (tx_no_coex && command != Command::Tx) ||
+        (tx_coex_groups_set && command != Command::Tx) ||
+        (tx_no_coex && tx_coex_groups_set) ||
+        (tx_grant_diag != rtw89::ax::Rtw8852aGrantDiag::None && command != Command::Tx) ||
         (tx_bssid_set && (!tx_qos_null || command != Command::Tx)) ||
         (tx_qos_null && (!tx_bssid_set || tx_broadcast || tx_ssid_set)) ||
         (tx_ssid_set && !tx_broadcast)) {
@@ -1539,5 +1603,5 @@ int wmain(int argc, wchar_t** argv) {
     return run_tx_family(fw_dir, log, command == Command::Loopback, rx_channel,
                          rx_width, tx_count, tx_rate_mbps, tx_country, tx_mac,
                          tx_broadcast, tx_ssid, tx_allow_no_echo, tx_qos_null, tx_bssid,
-                         !tx_no_coex);
+                         !tx_no_coex, tx_coex_groups, tx_grant_diag);
 }

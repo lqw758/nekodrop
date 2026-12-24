@@ -15,6 +15,23 @@ namespace rtw89::ax {
 
 using Rtw8852aCoexLog = std::function<void(const std::string&)>;
 
+// Fine-grained bisection mask for rtw8852a_coex_init (uint16_t groups).
+// Full/default is 0x7ff.  Each bit gates only its own register family; a bit
+// that is clear causes no MMIO for that family (so partial runs are safe to
+// compare against --no-coex and against each other).
+inline constexpr std::uint16_t kCoexGroupGpioMux       = 1u << 0; // 0x001 GPIO_MUXCFG ENBT / BTMODE RtkMode / byte1 INNER
+inline constexpr std::uint16_t kCoexGroupPtaWlTxEn     = 1u << 1; // 0x002 BTC_FUNC_EN bit1 PTA_WL_TX_EN
+inline constexpr std::uint16_t kCoexGroupBtcModeCfg     = 1u << 2; // 0x004 BT_COEX_CFG2+1 polarity, TDMA bit0, BT_COEX_CFG5=5
+inline constexpr std::uint16_t kCoexGroupCsrStats       = 1u << 3; // 0x008 CSR_MODE stats/WL_ACT/CNT_RST
+inline constexpr std::uint16_t kCoexGroupCcaCfg         = 1u << 4; // 0x010 CCA_CFG0 BTCCA_EN set, BRK_TXOP clear
+inline constexpr std::uint16_t kCoexGroupRspChk         = 1u << 5; // 0x020 TRXPTCL_RESP_0 clear RSP_CHK_BTCCA
+inline constexpr std::uint16_t kCoexGroupWlPriority     = 1u << 6; // 0x040 BT_COEX_MSK_TABLE bit3 + WL_PRI_MSK bit8
+inline constexpr std::uint16_t kCoexGroupBreakTable    = 1u << 7; // 0x080 BTC_BREAK_TABLE=0xf0ffffff
+inline constexpr std::uint16_t kCoexGroupRfWlSel       = 1u << 8; // 0x100 RF RR_WLSEL=0 path A/B
+inline constexpr std::uint16_t kCoexGroupRfTrxMask     = 1u << 9; // 0x200 RF TRX mask LUT A/B (0x5ff or0x5df)
+inline constexpr std::uint16_t kCoexGroupLteSwCfg      = 1u << 10; // 0x400 indirect LTE_SW_CFG2 retain bit8
+inline constexpr std::uint16_t kCoexGroupAll            = 0x7ffu;
+
 // rtw89_phy_write_rf-like callback: path 0=A,1=B; 8-bit RF address; aligned
 // 20-bit mask and unshifted field value.  Usually wraps
 // Rtw8852aPhy::write_rf_register.
@@ -58,9 +75,40 @@ void rtw8852a_coex_poweron(Rtw89Proxy& proxy, const Rtw8852aCoexLog& log = {});
 // rtw8852a_btc_set_rfe(rfe_type) then rtw8852a_btc_init_cfg = PTA init,
 // WL-TX-response/BEACON priority, RF WLSEL/TRX mask table, break table and
 // BT counters.  Host BTC firmware bookkeeping/H2C messages are NOT included.
+// groups selects fine-grained kCoexGroup* bits (default all).  RFE/antenna
+// decision is computed even for partial masks; RF LUT writes happen only when
+// kCoexGroupRfTrxMask is set, RR_WLSEL only when kCoexGroupRfWlSel is set.
 [[nodiscard]] bool rtw8852a_coex_init(Rtw89Proxy& proxy, std::uint8_t rfe_type,
                                       const Rtw8852aCoexRfWrite& rf_write,
                                       std::string& error,
-                                      const Rtw8852aCoexLog& log = {});
+                                      const Rtw8852aCoexLog& log = {},
+                                      std::uint16_t groups = kCoexGroupAll);
+
+// ---- Zero-H2C grant diagnostic (opt-in; default None) ----
+// Derived from Linux rtw89_mac_cfg_sb (mac.c:6690), _set_ant(BTC_ANT_WONLY)
+// -> _set_gnt(SW_HI,SW_LO,SW_HI) -> rtw89_mac_cfg_gnt (mac.c:6572),
+// rtw89_mac_cfg_ctrl_path(mac.c:6719), rtw89_mac_cfg_plt_ax(mac.c:6665).
+// This is a bring-up diagnostic / fallback, not the full Linux BTC state machine.
+enum class Rtw8852aGrantDiag : std::uint8_t {
+  None = 0,
+  Scoreboard = 1, // R_AX_SCOREBOARD RMW equivalent of rtw89_mac_cfg_sb(scbd ACTIVE|ON|BTLOG)
+  WOnly = 2,      // Scoreboard + force GNT_WL high/GNT_BT low + ctrl path WL + PLT WL
+};
+
+// Applies the selected grant diagnostic.  WOnly sends the whole word
+// 0x77007700 to R_AX_LTE_SW_CFG_1 (offset0x0038) via the existing LTE indirect
+// access, then sets SDIO_CTRL+3 bit2 and writes BT_PLT=0x0111.  Call after
+// coex_init (or standalone with --no-coex), before RFK/channel/TX.
+[[nodiscard]] bool rtw8852a_grant_diag_apply(Rtw89Proxy& proxy,
+                                             Rtw8852aGrantDiag mode,
+                                             std::string& error,
+                                             const Rtw8852aCoexLog& log = {});
+
+// Reads back scoreboard/SDIO_CTRL/BT_PLT and indirectly reads LTE_SW_CFG_1.
+// Logs actual values and whether WOnly targets are retained.
+void rtw8852a_grant_diag_log_status(Rtw89Proxy& proxy,
+                                    Rtw8852aGrantDiag mode,
+                                    std::string_view context,
+                                    const Rtw8852aCoexLog& log = {});
 
 } // namespace rtw89::ax
