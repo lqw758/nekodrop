@@ -49,10 +49,17 @@ enum class Rtw8852aDataTxChannel : std::uint8_t { Ach0 = 0, Ch8Mgmt = 8 };
 
 // AX data TX uses one 128-byte TXWD page per MPDU: 24B body + 24B info +
 // 8B PciTxWpInfo + 8B addr-info = 64 bytes used.  Payload is a separate
-// contiguous DMA buffer (1024B minimum bring-up size), described by addr-info. Acquire returns
-// writable host spans for both; submit publishes the TXBD and kicks the ring.
+// contiguous DMA buffer, described by addr-info. M2 uses one full 4096B page
+// per slot so a normal ~1500B MPDU (and legacy MPDU up to 4095B) fits non-aggregated.
+// Acquire returns writable host spans for both; submit publishes the TXBD and
+// kicks the ring. Rtw8852aTx still supports legacy rates / 20MHz only.
 inline constexpr std::uint16_t kDataTxWdPageBytes = 128;
-inline constexpr std::uint16_t kDataTxMaxPayloadBytes = 1024;
+inline constexpr std::uint16_t kDataTxMaxPayloadBytes = 4096;
+// IEEE 802.11 legacy PSDU limit excluding hardware-appended FCS. The last
+// byte of the 4096B DMA page is therefore not a valid raw legacy frame byte.
+inline constexpr std::uint16_t kDataTxMaxFrameBytes = 4095;
+static_assert(kDataTxMaxFrameBytes <= 0x3fff, "TXWD TXPKT_SIZE is 14-bit");
+static_assert(kDataTxMaxFrameBytes <= 0xffff, "PciTxAddrInfo.length is 16-bit");
 struct Rtw8852aDataTxPage {
   std::uint16_t slot = 0;
   std::uint16_t sequence = 0;
@@ -129,8 +136,8 @@ class Rtw8852aDma {
   std::vector<Rtw8852aRppReport> take_rpp_reports();
 
   // Data-plane channels ACH0/CH8: reserve the next free 128B TXWD page plus a
-  // 1024B payload buffer, then publish.  A page remains in flight until its
-  // RPP (decoded from RPQ by pump_c2h) is taken/reclaims it.
+  // full-page 4096B payload buffer, then publish.  A page remains in flight
+  // until its RPP (decoded from RPQ by pump_c2h) is taken/reclaims it.
   bool acquire_data_tx_page(Rtw8852aDataTxChannel channel,
                             Rtw8852aDataTxPage& page, std::string& error);
   bool submit_data_tx_page(Rtw8852aDataTxChannel channel, std::uint16_t slot,

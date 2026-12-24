@@ -45,15 +45,23 @@ struct Rtw8852aLegacyRate {
 [[nodiscard]] bool rtw8852a_legacy_rate(std::uint16_t mbps,
                                         Rtw8852aLegacyRate& rate) noexcept;
 
-// Build the 64-byte AX TXWD page for a raw 802.11 management or data MPDU.
-// Only legacy OFDM/CCK rates and 20 MHz are produced in this milestone.
-// mac_id is 0; management maps to CH8/qsel0x12 and data to ACH0/qsel0x00.
+// Build the 64-byte AX TXWD page for a raw 802.11 management or data MPDU
+// (24..4095B). Only legacy OFDM/CCK rates and 20 MHz are produced in M2.
+// mac_id is 0; management maps to CH8/qsel0x12. Data maps to the only ported
+// data ring ACH0 with qsel0 (BE_0). Linux maps TID0 and TID3 to BE_0:
+//   TID0 -> qsel0, tid_indicate0; TID3 -> qsel0, tid_indicate1.
+// Other TIDs need ACH1..3 (BK/VI/VO), which are not ported and are rejected
+// before any DMA page is acquired. Non-QoS data uses qsel0/tid_indicate0.
+// QoS Data subtype8 and QoS Null subtype12 require a 26B three-address header,
+// normal ACK policy and no A-MSDU-present bit; four-address ToDS+FromDS frames
+// and Order are rejected. hdr_llc_len is 12 or 13 halfwords.
+// qsel_out, when non-null, receives the data qsel (or 0x12 management).
 [[nodiscard]] bool rtw8852a_build_txwd_page(
     std::span<const std::uint8_t> frame, std::uint16_t hw_rate,
     std::uint16_t txwd_seq, std::uint64_t payload_pa, std::uint32_t payload_dma32,
     std::uint16_t slot, std::uint8_t* page_out, std::size_t page_out_size,
     std::uint16_t& txwd_len, std::uint8_t& channel_out, bool no_ack,
-    std::string& error);
+    std::string& error, std::uint8_t* qsel_out = nullptr);
 
 // rtw89_h2c_addr_cam_v0 layout (60 bytes) with AX's 0x40-byte address-CAM
 // entry length and BSSID-CAM length 0x08.  self is SMA/source, bssid is TMA

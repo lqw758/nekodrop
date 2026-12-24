@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// M1 RTL8852AE minimal radio pipe daemon: 2.4GHz 20MHz legacy, no BA/SHM.
+// M1/M2 RTL8852AE minimal radio pipe daemon: 2.4GHz 20MHz legacy, no BA/SHM.
+// M2 adds 4095-byte non-aggregated TX MPDUs and QoS Data subtype8 TID0/TID3.
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
@@ -320,8 +321,9 @@ int main(int argc, char** argv) {
   std::chrono::steady_clock::time_point tx_pending_since{};
 
   log_line("event: channel " + std::to_string(active_ch) + " active");
-  log_line("M1 AX radio profile: channel=" + std::to_string(active_ch) +
-           " width=20MHz legacy-only no-BA no-SHM; default coex=0x7ef + WONLY grant");
+  log_line("M1/M2 AX radio profile: channel=" + std::to_string(active_ch) +
+           " width=20MHz legacy-only no-BA no-SHM; default coex=0x7ef + WONLY grant; "
+           "M2 max_frame=4095 (4096B DMA page) QoS-Data-subtype8 TID0/TID3 BE_0/ACH0 normal-ACK");
   log_line("RX radiotap uses -60 dBm placeholder; M1 AX RX descriptor has no measured RSSI");
   log_line("ready on channel " + std::to_string(active_ch) + ", waiting for a client");
 

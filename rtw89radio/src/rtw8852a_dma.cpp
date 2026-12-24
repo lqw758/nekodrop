@@ -221,14 +221,21 @@ constexpr std::uint32_t kRaxWdtStatus = 0x0044;     // reg.h:11156
 constexpr std::uint32_t kFsWdtInt = 1u << 8;        // reg.h:11157
 constexpr std::uint32_t kFsWdtIntMsk = 1u << 0;     // reg.h:11158
 
-// One shared descriptor page (also packs the first data payload), 64 one-page
-// CH12 buffers, two 2-page TXWD regions, 16 new payload pages per 1024B data
-// channel (4 buffers/page), 64 three-page RX buffers and 64 one-page RPQ
-// buffers = 357 pages.  Request up to384 below-4GiB pages but accept as few
-// as the exact requirement: requiring all448 on a fragmented low-memory run
-// made DMA init intermittently fail before the data rings were programmed.
-constexpr std::size_t kDmaPoolPages = 384;
-constexpr std::size_t kDmaMinPoolPages = 357;
+// M2 payload layout: every data-TX slot (both ACH0 and CH8) owns one whole
+// 4096B page instead of a packed 1024B slice.  The two TX rings' packed
+// single-page footprint grows from 37 to 134 pages (+97); the extra is the
+// 128 payload pages now each occupying a full page.  Full11498 RX layout
+// needs 192 RX pages, compact4096 needs 64.  Exact requirements are:
+// full11498 = 454 pages (192 RX), compact4096 = 326 pages (64 RX).
+// Request 480 for the full attempt and 384 for compact, but only fail below
+// the exact requirement.  The real M1 card already needed compact fallback
+// (64 runs of three low-4GiB pages were unavailable); compact needs only
+// single independent pages, so 4096B payload pages do not add a contiguity
+// requirement.
+constexpr std::size_t kDmaPoolPages = 480;
+constexpr std::size_t kDmaMinPoolPages = 454;
+constexpr std::size_t kDmaCompactPoolPages = 384;
+constexpr std::size_t kDmaCompactMinPoolPages = 326;
 static_assert(kRxBufferBytes > DmaPool::kPageBytes &&
                   kRxBufferBytes <= 3 * DmaPool::kPageBytes,
               "AX full RX buffers occupy three contiguous 4 KiB pages");
@@ -728,9 +735,9 @@ bool Rtw8852aDma::Impl::allocate_dma(
   // One attempt at a concrete layout.  Large physically-contiguous blocks are
   // allocated first (full RX layout needs 64 runs of three pages).  The compact
   // layout uses only single-page allocations: RX buffers are exactly one page,
-  // and TXWD pages (128B), payloads (1024B) and descriptor rings are packed
-  // into single pages.  Thus packet loss/fragmentation of low physical memory
-  // cannot break a multi-page run requirement in compact mode.
+  // TXWD pages (128B) and descriptor rings pack into single pages, and each
+  // 4096B TX payload takes its own single page.  Thus fragmentation of low
+  // physical memory cannot break a multi-page run requirement in compact mode.
   auto allocate_layout = [&](bool compact, std::size_t request_pages,
                              std::size_t min_pages) -> bool {
     reset_buffers();
@@ -802,7 +809,8 @@ bool Rtw8852aDma::Impl::allocate_dma(
       for (std::size_t s = 0; s < kDmaRingSize; ++s) {
         std::string what = std::string(rn) + " payload buffer[" + std::to_string(s) + "]";
         ring.payloads[s] = pool->alloc(kDataTxMaxPayloadBytes, 64);
-        if (!ring.payloads[s]) return failed_at(what + " size=1024 align=64");
+        if (!ring.payloads[s])
+          return failed_at(what + " size=" + std::to_string(kDataTxMaxPayloadBytes) + " align=64");
       }
     }
     for (std::size_t i = 0; i < kDmaRingSize; ++i) {
@@ -864,14 +872,15 @@ bool Rtw8852aDma::Impl::allocate_dma(
     pool.reset();
   }
   for (int attempt = 1; attempt <= 2; ++attempt) {
-    if (allocate_layout(true, 256, 229)) {
+    if (allocate_layout(true, kDmaCompactPoolPages, kDmaCompactMinPoolPages)) {
       error.clear();
       if (log) {
         log("rtw8852a: DMA compact RX fallback succeeded after full layout failure: " +
             full_error);
-        log("rtw8852a: WARNING compact RX buffers are 4096B (64 ring); frames <=4096B "
-            "(normal Beacon/management/control/data) stay one buffer, larger MPDUs depend "
-            "on hardware FS/LS segmentation which the RX parser supports but full11498 layout was unavailable");
+        log("rtw8852a: WARNING compact RX buffers are 4096B (64 ring); a buffer also holds "
+            "RX info/RXD, so normal small Beacon/management frames stay one buffer but "
+            "near-page-size/large MPDUs need hardware FS/LS segmentation (parser supports it; "
+            "unverified for 4095B RX) because full11498 layout was unavailable");
       }
       return true;
     }

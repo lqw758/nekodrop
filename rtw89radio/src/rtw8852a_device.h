@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
-// RTL8852AE minimal device facade for the M1 radio daemon.
+// RTL8852AE minimal device facade for the M1/M2 radio daemon.
 // Wraps the already validated AX bring-up modules in the same order as
-// rtw8852aprobe's TX path.  M1 deliberately supports only 2.4 GHz 20 MHz,
-// legacy rates, management / non-QoS Data / QoS Null small frames, no BA.
+// rtw8852aprobe's TX path.  M2 supports 2.4 GHz 20 MHz, legacy rates,
+// management / non-QoS Data / QoS Data subtype8 (TID0 or TID3) normal-ACK / QoS Null,
+// non-aggregated MPDUs up to 4095 bytes (legacy PSDU limit; DMA page is 4096B).
+// QoS Data is supported for TID0/TID3 on BE_0/ACH0 only; other TIDs are
+// rejected until ACH1..3 are ported. No Block Ack or A-MSDU.
 #pragma once
 
 #include "rtw8852a_early.h"
@@ -53,9 +56,11 @@ class Rtw8852aDevice {
                        const Rtw8852aMacAddress& bssid = kRtw8852aAwdlBssid);
   bool set_monitor_rx(bool enable, std::string& error);
 
-  // frame is a FCS-free MPDU. data_rate uses rtw89::HwRateV1 legacy codes
-  // 0x000..0x00b; bw must be 0 (20 MHz); gi_ltf must be 0. Unsupported
-  // MCS/VHT, QoS Data (except QoS Null), oversized frames return InvalidFrame.
+  // frame is a FCS-free MPDU of 24..4095 bytes. data_rate uses
+  // rtw89::HwRateV1 legacy codes 0x000..0x00b; bw must be 0 (20 MHz); gi_ltf
+  // must be 0. Unsupported MCS/VHT, control/ordered frames, QoS subtypes other
+  // than Data(8)/Null(12), non-normal QoS ACK policy, A-MSDU Present, TID>7,
+  // and oversized frames return InvalidFrame.
   TxResult transmit(std::span<const std::uint8_t> frame, std::uint16_t data_rate,
                     std::uint8_t bw, bool no_ack, std::string& error,
                     std::uint8_t gi_ltf = 0, std::uint16_t radiotap_len = 0,

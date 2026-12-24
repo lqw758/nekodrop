@@ -150,8 +150,8 @@ bool Rtw8852aDevice::init_dma(std::string& error) {
   }
   impl_->dma_ready = true;
   if (impl_->dma->compact_rx_layout()) {
-    impl_->log("rtw8852a: WARNING M1 DMA is using compact RX layout (4096B buffers, 64 ring); "
-               "frames >4096B require hardware FS/LS segments and long data RX must be validated");
+    impl_->log("rtw8852a: WARNING M1/M2 DMA is using compact RX layout (4096B buffers incl RX info/RXD, 64 ring); "
+               "small frames stay one buffer, near-page-size/large RX MPDUs depend on hardware FS/LS segments and long data RX must be validated");
   }
   return true;
 }
@@ -229,7 +229,7 @@ bool Rtw8852aDevice::start_mac_phy(std::string& error) {
   impl_->rfk_ready = true;
   // TX H2C stream starts at seq8: MAC consumed seq0/1, PHY+RF consumed seq2..7.
   impl_->tx = std::make_unique<Rtw8852aTx>(impl_->proxy, *impl_->dma, 8);
-  impl_->log("rtw8852a: M1 MAC/PHY/coex/WONLY/RFK init complete; static Legacy/20MHz capability only");
+  impl_->log("rtw8852a: M1 MAC/PHY/coex/WONLY/RFK init complete; M2 TX data plane: Legacy/20MHz max_frame=4095 (4096B DMA page) QoS-Data8-TID0/3(BE_0/ACH0) normal-ACK no-aggregation");
   return true;
 }
 
@@ -347,25 +347,39 @@ Rtw8852aDevice::TxResult Rtw8852aDevice::transmit(
   }
   if (!impl_->channel_ready) return invalid("channel not configured");
   if (frame.size() < 24) return invalid("frame shorter than 24 bytes");
-  if (frame.size() > kDataTxMaxPayloadBytes)
-    return invalid("frame length " + std::to_string(frame.size()) + " exceeds M1 limit " +
-                   std::to_string(kDataTxMaxPayloadBytes) + " bytes");
+  if (frame.size() > kDataTxMaxFrameBytes)
+    return invalid("frame length " + std::to_string(frame.size()) + " exceeds M2 limit " +
+                   std::to_string(kDataTxMaxFrameBytes) + " bytes");
   if (data_rate > 0x000bu) return invalid("non-legacy rate/MCS/VHT not supported in M1");
   if (bw != 0) return invalid("only 20MHz bandwidth supported in M1");
   if (gi_ltf != 0) return invalid("short GI/HT GI not supported in legacy M1");
   static constexpr std::array<std::uint16_t, 12> kMbps{1, 2, 5, 11, 6, 9, 12, 18, 24, 36, 48, 54};
   const std::uint16_t mbps = kMbps[data_rate];
   const std::uint16_t fc = static_cast<std::uint16_t>(frame[0] | (frame[1] << 8));
+  if ((fc & 0x0003u) != 0u) return invalid("802.11 protocol version must be 0");
   const std::uint8_t type = static_cast<std::uint8_t>((fc >> 2) & 3u);
   const std::uint8_t subtype = static_cast<std::uint8_t>((fc >> 4) & 0x0fu);
   if (type == 0) {
     // Any management frame (Action/Probe/etc.) is accepted; header len 24.
   } else if (type == 2) {
     if (fc & 0x8000u) return invalid("ordered data frames not supported");
+    if ((fc & 0x0300u) == 0x0300u)
+      return invalid("four-address ToDS+FromDS data frames not supported");
     const bool qos = (subtype & 8u) != 0;
-    if (qos && subtype != 12u) return invalid("QoS Data subtype " + std::to_string(subtype) +
-                                              " unsupported (only QoS Null subtype12)");
-    if (qos && frame.size() < 26) return invalid("QoS Null shorter than 26 bytes");
+    if (qos && subtype != 8u && subtype != 12u)
+      return invalid("QoS Data subtype " + std::to_string(subtype) +
+                     " unsupported (M2 supports QoS Data8 and QoS Null12)");
+    if (qos) {
+      if (frame.size() < 26) return invalid("QoS data frame shorter than 26-byte header");
+      const std::uint16_t qos_ctrl = static_cast<std::uint16_t>(frame[24] | (frame[25] << 8));
+      if (qos_ctrl & 0x0080u) return invalid("QoS A-MSDU Present not supported in M2");
+      if ((qos_ctrl & 0x0060u) != 0u)
+        return invalid("QoS ACK policy not normal (only QoS Control bits6:5=00 supported)");
+      const std::uint8_t tid = static_cast<std::uint8_t>(qos_ctrl & 0x000fu);
+      if (tid != 0u && tid != 3u)
+        return invalid("QoS TID " + std::to_string(tid) +
+                       " unsupported in M2 port (only TID0/TID3 on BE_0/ACH0; ACH1..3 not ported)");
+    }
   } else {
     return invalid("only management or data frames supported");
   }

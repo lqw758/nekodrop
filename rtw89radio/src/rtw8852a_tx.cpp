@@ -105,9 +105,10 @@ bool rtw8852a_build_txwd_page(std::span<const std::uint8_t> frame,
                               std::uint32_t payload_dma32, std::uint16_t slot,
                               std::uint8_t* page_out, std::size_t page_out_size,
                               std::uint16_t& txwd_len, std::uint8_t& channel_out,
-                              bool no_ack, std::string& error) {
+                              bool no_ack, std::string& error,
+                              std::uint8_t* qsel_out) {
   if (!page_out || page_out_size < 64 || frame.size() < 24 ||
-      frame.size() > kDataTxMaxPayloadBytes || slot >= kDmaRingSize) {
+      frame.size() > kDataTxMaxFrameBytes || slot >= kDmaRingSize) {
     error = "invalid AX TXWD arguments/frame length";
     return false;
   }
@@ -120,10 +121,15 @@ bool rtw8852a_build_txwd_page(std::span<const std::uint8_t> frame,
     return false;
   }
   const std::uint16_t fc = static_cast<std::uint16_t>(frame[0] | (frame[1] << 8));
+  if ((fc & 0x0003u) != 0u) {
+    error = "TXWD builder requires 802.11 protocol version 0";
+    return false;
+  }
   const std::uint8_t type = static_cast<std::uint8_t>((fc >> 2) & 3u);
   const std::uint8_t subtype = static_cast<std::uint8_t>((fc >> 4) & 0x0fu);
   std::uint8_t channel = 0;
   std::uint8_t qsel = 0;
+  std::uint8_t tid_indicate = 0;
   std::uint8_t hdr_llc_half = 0;
   if (type == 0) { // management: CH8 B0_MGMT qsel0x12
     channel = 8;
@@ -133,22 +139,53 @@ bool rtw8852a_build_txwd_page(std::span<const std::uint8_t> frame,
     // this at 0 made the MAC read the TXWD/LLC length wrong for Probe
     // Requests and AWDL Action frames.
     hdr_llc_half = 12u;
-  } else if (type == 2) { // data: ACH0 BE_0 qsel0
+  } else if (type == 2) { // data: only the ported ACH0 / BE_0 qsel0 ring
     if (fc & 0x8000u) {
       error = "TXWD builder does not support ordered data frames";
       return false;
     }
+    if ((fc & 0x0300u) == 0x0300u) {
+      // Four-address ToDS+FromDS data has a 30/32-byte header and QoS Control
+      // at offset30 for QoS frames; M2 only fills three-address 24/26B heads.
+      error = "TXWD builder does not support four-address ToDS+FromDS data frames";
+      return false;
+    }
     const bool qos = (subtype & 8u) != 0;
-    if (qos && subtype != 12u) {
-      error = "TXWD builder supports only QoS Null (subtype12) among QoS data frames";
+    // M2 raw non-aggregated data: ordinary QoS Data subtype8 and QoS Null
+    // subtype12. Other QoS subtypes (CF-Ack/CF-Poll+Data etc.) stay rejected.
+    if (qos && subtype != 8u && subtype != 12u) {
+      error = "TXWD builder supports QoS Data subtype8 and QoS Null subtype12 only";
       return false;
     }
     if (qos && frame.size() < 26) {
-      error = "QoS Null data frame shorter than 26-byte QoS header";
+      error = "QoS data frame shorter than 26-byte QoS header";
       return false;
     }
-    channel = 0;
-    qsel = 0x00; // BE_0; QoS Null TID0 -> TID_INDICATE=0
+    std::uint8_t tid = 0;
+    if (qos) {
+      // QoS Control: TID[3:0], EOSP[4], Ack Policy[6:5], A-MSDU Present[7].
+      const std::uint16_t qos_ctrl = static_cast<std::uint16_t>(frame[24] | (frame[25] << 8));
+      if (qos_ctrl & 0x0080u) {
+        error = "TXWD builder does not support A-MSDU Present in QoS Control";
+        return false;
+      }
+      if ((qos_ctrl & 0x0060u) != 0u) {
+        error = "TXWD builder supports only normal ACK policy (QoS Control bits6:5=00)";
+        return false;
+      }
+      tid = static_cast<std::uint8_t>(qos_ctrl & 0x000fu);
+      // Linux txrx.h:833-890 maps TID0/TID3 -> BE_0 qsel0. TID1/2 -> BK_0
+      // (ACH1), TID4/5 -> VI_0 (ACH2), TID6/7 -> VO_0 (ACH3); only ACH0 is
+      // ported in M2, so reject the other TIDs before acquiring any DMA page.
+      if (tid != 0u && tid != 3u) {
+        error = "unsupported QoS TID " + std::to_string(tid) +
+                ": M2 port supports only TID0/TID3 on BE_0/ACH0 (ACH1..3 not ported)";
+        return false;
+      }
+      qsel = 0u; // BE_0
+      tid_indicate = tid == 3u ? 1u : 0u;
+    }
+    channel = 0; // ACH0: qsel BE_0=0 (only ported data ring)
     hdr_llc_half = qos ? 13u : 12u; // 26/24-byte header, unit of 2 bytes
   } else {
     error = "TXWD builder supports management or data frames only";
@@ -162,8 +199,11 @@ bool rtw8852a_build_txwd_page(std::span<const std::uint8_t> frame,
   body.dword[0] = (1u << 22) | (static_cast<std::uint32_t>(channel) << 16) |
                   (static_cast<std::uint32_t>(hdr_llc_half) << 11) | (1u << 7);
   body.dword[1] = 0;
-  // dword2: MACID=0 [30:24], TID_INDICATE=0, QSEL[22:17], TXPKT_SIZE[13:0].
-  body.dword[2] = (static_cast<std::uint32_t>(qsel) << 17) |
+  // dword2: MACID=0 [30:24], TID_INDICATE bit23, QSEL[22:17], TXPKT_SIZE[13:0].
+  // Linux core.c:1595-1598 fills these from the QoS TID; size is 14-bit so a
+  // 4096B frame fits, and PciTxAddrInfo32.length is a full u16.
+  body.dword[2] = (static_cast<std::uint32_t>(tid_indicate) << 23) |
+                  (static_cast<std::uint32_t>(qsel) << 17) |
                   (static_cast<std::uint32_t>(frame.size()) & 0x3fffu);
   body.dword[3] = static_cast<std::uint32_t>(txwd_seq & 0x0fffu); // SW_SEQ
   body.dword[4] = 0;
@@ -209,6 +249,7 @@ bool rtw8852a_build_txwd_page(std::span<const std::uint8_t> frame,
   put_le32(page_out + 60, addr.dma);
   txwd_len = 64;
   channel_out = channel;
+  if (qsel_out) *qsel_out = qsel;
   error.clear();
   return true;
 }
@@ -292,8 +333,9 @@ std::vector<std::uint8_t> rtw8852a_build_qos_null(
   const std::uint16_t sc = static_cast<std::uint16_t>(seq << 4);
   frame[22] = static_cast<std::uint8_t>(sc);
   frame[23] = static_cast<std::uint8_t>(sc >> 8);
-  // frame[24:26] QoS Control = 0: TID0, EOSP0, ACK policy bits6:5=00(normal),
-  // no A-MSDU.  With To-DS type data this is classified as QoS Null (no data).
+  // frame[24] low byte of QoS Control = 0: TID0, EOSP0, ACK policy
+  // frame[24] bits6:5=00(normal), A-MSDU Present frame[24] bit7=0; frame[25]
+  // (TXOP/Queue Size high byte) is also zero. To-DS type data, QoS Null (no data).
   return frame;
 }
 
@@ -530,12 +572,20 @@ Rtw8852aTx::Result Rtw8852aTx::transmit(
     error = "unsupported legacy TX rate " + std::to_string(mbps) + " Mb/s";
     return Result::Failed;
   }
-  if (frame.size() < 24 || frame.size() > kDataTxMaxPayloadBytes) {
-    error = "TX frame length outside supported 24.." + std::to_string(kDataTxMaxPayloadBytes) + " bytes";
+  if (frame.size() < 24 || frame.size() > kDataTxMaxFrameBytes) {
+    error = "TX frame length outside supported 24.." + std::to_string(kDataTxMaxFrameBytes) + " bytes";
     return Result::Failed;
   }
   const std::uint16_t fc = static_cast<std::uint16_t>(frame[0] | (frame[1] << 8));
+  if ((fc & 0x0003u) != 0u) {
+    error = "TX requires 802.11 protocol version 0";
+    return Result::Failed;
+  }
   const std::uint8_t type = static_cast<std::uint8_t>((fc >> 2) & 3u);
+  if (type == 2 && (fc & 0x0300u) == 0x0300u) {
+    error = "TX does not support four-address ToDS+FromDS data frames";
+    return Result::Failed;
+  }
   const std::uint8_t channel = type == 0 ? 8u : (type == 2 ? 0u : 0xffu);
   if (channel == 0xffu) {
     error = "TX supports management (CH8) or data (ACH0) frames only";
@@ -558,11 +608,12 @@ Rtw8852aTx::Result Rtw8852aTx::transmit(
   const std::uint16_t frame_seq = static_cast<std::uint16_t>((frame[22] | (frame[23] << 8)) >> 4);
   std::uint16_t txwd_len = 0;
   std::uint8_t built_channel = 0;
+  std::uint8_t built_qsel = 0;
   std::string build_error;
   if (!rtw8852a_build_txwd_page(frame, rate.hw_rate, frame_seq, page.payload_pa,
                                 static_cast<std::uint32_t>(page.payload_pa), page.slot,
                                 page.txwd_page.data(), page.txwd_page.size(), txwd_len,
-                                built_channel, no_ack, build_error)) {
+                                built_channel, no_ack, build_error, &built_qsel)) {
     error = build_error;
     return Result::Failed;
   }
@@ -579,7 +630,7 @@ Rtw8852aTx::Result Rtw8852aTx::transmit(
   const std::size_t idx = channel == 0 ? 0u : 1u;
   auto& state = impl_->slots[idx][page.slot];
   state.active = true;
-  state.qsel = channel == 8 ? 0x12u : 0x00u;
+  state.qsel = built_qsel; // QoS data may use BK/VI/VO qsel 1..3; RPP must match it
   state.hw_rate = rate.hw_rate;
   state.frame_len = static_cast<std::uint16_t>(frame.size());
   state.no_ack = no_ack;

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: BSD-3-Clause OR GPL-2.0-only
 // Offline RTL8922AE / RTL8852AE firmware, DMA, monitor RX, and PHY table self-test.
 #include "../src/rtw8922a.h"
+#include "../src/rtw8852a_coex.h"
 #include "../src/rtw8852a_early.h"
+#include "../src/rtw8852a_dma.h"
+#include "../src/rtw8852a_tx.h"
 #include "../src/rtw89_awdl_ba.h"
 #include "../src/rtw89_elm.h"
 #include "../src/rtw89_fw.h"
@@ -206,6 +209,72 @@ int run_rtw8852a_firmware_selftest(const std::filesystem::path &directory) {
             selected.family == FirmwareFamily::Rtw8852a &&
             selected.source.filename() == "rtw8852a_fw-1.bin",
         "RTL8852AE selects rtw8852a_fw-1.bin before rtw8852a_fw.bin");
+  return failures == 0 ? 0 : 1;
+}
+
+int run_rtw8852a_m2_txwd_selftest() {
+  int failures = 0;
+  const auto check = [&failures](bool condition, const char *message) {
+    if (!condition) {
+      std::cerr << "FAIL " << message << "\n";
+      ++failures;
+    }
+  };
+  using namespace rtw89::ax;
+  const Rtw8852aMacAddress self{0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
+  const Rtw8852aMacAddress ap{0xe2, 0xd7, 0xe5, 0xaf, 0xcc, 0x8d};
+  const auto make_qos = [&](std::uint8_t tid, std::size_t length,
+                            std::uint8_t qos_flags = 0, std::uint8_t fc_hi = 0x01) {
+    std::vector<std::uint8_t> f(length, 0);
+    f[0] = 0x88; f[1] = fc_hi;
+    std::copy(ap.begin(), ap.end(), f.begin() + 4);
+    std::copy(self.begin(), self.end(), f.begin() + 10);
+    std::copy(ap.begin(), ap.end(), f.begin() + 16);
+    f[22] = 0x40; f[24] = static_cast<std::uint8_t>(tid | qos_flags); f[25] = 0xa5;
+    for (std::size_t i = 26; i < length; ++i) f[i] = static_cast<std::uint8_t>(i * 37u + 11u);
+    return f;
+  };
+  const auto rd32 = [](const std::uint8_t *p) {
+    return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
+           (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24);
+  };
+  const auto rd16 = [](const std::uint8_t *p) {
+    return static_cast<std::uint16_t>(p[0] | (p[1] << 8));
+  };
+  std::array<std::uint8_t, 64> page{};
+  std::uint16_t txwd_len = 0; std::uint8_t channel = 0xff, qsel = 0xff; std::string error;
+  const auto build = [&](const std::vector<std::uint8_t> &f, bool no_ack = false) {
+    return rtw8852a_build_txwd_page(f, 6, 0xabc, 0x10046000ull, 0x10046000u, 0,
+                                    page.data(), page.size(), txwd_len, channel,
+                                    no_ack, error, &qsel);
+  };
+  const auto f1500 = make_qos(0, 1500);
+  check(build(f1500) && txwd_len == 64 && channel == 0 && qsel == 0 &&
+            rd32(page.data()) == 0x00406880u && rd32(page.data() + 8) == 1500u &&
+            rd32(page.data() + 28) == 0x00060000u && rd32(page.data() + 40) == 0x80000000u &&
+            rd16(page.data() + 56) == 1500 && rd16(page.data() + 58) == 0x8001 &&
+            rd32(page.data() + 60) == 0x10046000u,
+        "AX M2 1500B QoS Data TID0 uses ACH0 qsel0 hdr_llc13 normal ACK; no A-MPDU/AMSDU");
+  const auto f2346 = make_qos(3, 2346, 0x10 /* EOSP is allowed; high QoS byte is TXOP */);
+  check(build(f2346) && qsel == 0 && rd32(page.data() + 8) == (0x00800000u | 2346u) &&
+            rd32(page.data() + 28) == 0x00060000u && rd16(page.data() + 56) == 2346,
+        "AX M2 2346B QoS Data TID3 sets tid_indicate=1, qsel0/tid_indicate1 and full length");
+  const auto f4095 = make_qos(0, 4095);
+  check(build(f4095, true) && qsel == 0 && rd32(page.data() + 8) == 4095u &&
+            rd32(page.data() + 28) == 0x82060000u && rd16(page.data() + 56) == 4095 &&
+            kCoexTxDefaultGroups == 0x7efu && kDataTxMaxPayloadBytes == 4096 &&
+            kDataTxMaxFrameBytes == 4095,
+        "AX M2 4095B max legacy QoS Data fits 4096B page, TXPKT/AddrInfo and no-ACK cap");
+  check(!build(make_qos(0, 4096)) && !build(make_qos(0, 4095, 0x20)) &&
+            !build(make_qos(0, 4095, 0x80)) && !build(make_qos(1, 1500)) &&
+            !build(make_qos(6, 1500)) && !build(make_qos(0, 1500, 0, 0x03)),
+        "AX M2 rejects over-4095, non-normal QoS ACK, A-MSDU, ACH1..3 TIDs and DS=3");
+  const auto qn = rtw8852a_build_qos_null(ap, self, 0xabc);
+  check(build(qn) && qsel == 0 && rd32(page.data() + 0) == 0x00406880u &&
+            rd32(page.data() + 8) == 0x1au && rd16(page.data() + 56) == 26,
+        "AX M2 preserves QoS Null TID0 ACH0 qsel0 hdr_llc13 26B descriptor");
+  std::cout << (failures == 0 ? "rtw8852a M2 TXWD selftest: PASS\n"
+                              : "rtw8852a M2 TXWD selftest: FAIL\n");
   return failures == 0 ? 0 : 1;
 }
 
@@ -1988,5 +2057,6 @@ int main(int argc, char **argv) {
                                    : "rtw8852a early power/eFuse offline selftest: FAIL\n");
     if (ax_failures != 0) { std::cout << ax_report; return 1; }
   }
+  if (run_rtw8852a_m2_txwd_selftest() != 0) return 1;
   return run_hardware_packing_selftest(directory);
 }
