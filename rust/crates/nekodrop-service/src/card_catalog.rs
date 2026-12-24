@@ -1443,9 +1443,9 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_46_active_unique_valid_profiles() {
+    fn catalog_has_47_active_unique_valid_profiles() {
         let profiles = builtin_profiles();
-        assert_eq!(profiles.len(), 46);
+        assert_eq!(profiles.len(), 47);
         assert!(profiles.iter().all(|p| p.active));
 
         let mut seen = HashSet::new();
@@ -1752,7 +1752,7 @@ mod tests {
     #[test]
     fn manual_models_and_rules_match_csharp() {
         let models = manual_models();
-        assert_eq!(models.len(), 16);
+        assert_eq!(models.len(), 17);
         let keys: HashSet<_> = models.iter().map(|m| m.key).collect();
         assert_eq!(keys.len(), models.len(), "duplicate manual model keys");
 

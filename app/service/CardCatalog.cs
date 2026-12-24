@@ -617,7 +617,7 @@ public static class CardCatalog
         // and the RTL8821CU and RTL8811CU USB adapters: 45 active profiles.
         string[] intel = ["43F0", "A0F0", "02F0", "06F0", "34F0", "3DF0", "4DF0",
                           "2723", "2725", "7A70", "7AF0", "51F0", "51F1", "54F0", "7F70", "7740", "A840", "7E40", "E440"];
-        Check(ActiveProfiles.Count == intel.Length + 25, $"{ActiveProfiles.Count} active profiles, expected {intel.Length + 25}");
+        Check(ActiveProfiles.Count == intel.Length + 26, $"{ActiveProfiles.Count} active profiles, expected {intel.Length + 26}");
         Check(AllProfiles.Count == ActiveProfiles.Count, $"{AllProfiles.Count} total profiles, expected {ActiveProfiles.Count}");
         foreach (var dev in intel)
         {
