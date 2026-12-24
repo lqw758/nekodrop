@@ -31,6 +31,10 @@ inline constexpr std::uint16_t kCoexGroupRfWlSel       = 1u << 8; // 0x100 RF RR
 inline constexpr std::uint16_t kCoexGroupRfTrxMask     = 1u << 9; // 0x200 RF TRX mask LUT A/B (0x5ff or0x5df)
 inline constexpr std::uint16_t kCoexGroupLteSwCfg      = 1u << 10; // 0x400 indirect LTE_SW_CFG2 retain bit8
 inline constexpr std::uint16_t kCoexGroupAll            = 0x7ffu;
+// Empirically validated over-air TX default (ef5e88c follow-up): all direct
+// coex groups except CCA_CFG (BTCCA_EN/BRK_TXOP), whose write stalled ACH0 TX.
+// TX probe pairs this with Rtw8852aGrantDiag::WOnly by default.
+inline constexpr std::uint16_t kCoexTxDefaultGroups = kCoexGroupAll & ~kCoexGroupCcaCfg; // 0x7ef
 
 // rtw89_phy_write_rf-like callback: path 0=A,1=B; 8-bit RF address; aligned
 // 20-bit mask and unshifted field value.  Usually wraps

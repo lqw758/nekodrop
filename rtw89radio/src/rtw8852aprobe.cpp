@@ -40,11 +40,13 @@ constexpr auto kUsage =
     "       rtw8852aprobe phy [--phy-stop-after reset|bb|txpwr|bbreset|rfa]\n"
     "       rtw8852aprobe rx [--ch 6] [--width 20] [--sec 10] [--fw-dir DIR] [--log FILE]\n"
     "       rtw8852aprobe tx [--broadcast [--ssid NAME]] [--ch 6] [--width 20] [--count 1]\n"
-    "                        [--rate 6] [--country CC] [--mac 02:..:..:..:..:..] [--no-coex] [--fw-dir DIR] [--log FILE]\n"
+    "                        [--rate 6] [--country CC] [--mac 02:..:..:..:..:..] [--fw-dir DIR] [--log FILE]\n"
     "       rtw8852aprobe tx --qos-null --bssid <AP MAC> [--mac 02:..:..:..:..:..] [--ch 6]\n"
-    "                        [--width 20] [--count 1] [--rate 6] [--country CC] [--no-coex] [--fw-dir DIR] [--log FILE]\n"
-    "                        [--coex-minimal MASK]  (mask 0..0x7ff; default 0x7ff all groups; see coex.h bits)\n"
-    "                        [--grant-diag scoreboard|wonly] (opt-in zero-H2C grant diagnostic; default off)\n"
+    "                        [--width 20] [--count 1] [--rate 6] [--country CC] [--fw-dir DIR] [--log FILE]\n"
+    "       TX debug overrides (default profile = coex safe mask 0x7ef [all except CCA_CFG] + grant-diag wonly):\n"
+    "                        [--coex-minimal MASK]          explicit 0..0x7ff overrides default 0x7ef (0=no writes)\n"
+    "                        [--grant-diag scoreboard|wonly|none]  explicit grant diag; none disables default wonly\n"
+    "                        [--no-coex]                   skip coex; also skips default wonly unless --grant-diag explicit\n"
     "       rtw8852aprobe loopback [--allow-no-echo] [--ch 6] [--width 20] [--count 1] [--rate 6]\n"
     "                               [--country CC] [--mac 02:..:..:..:..:..] [--fw-dir DIR] [--log FILE]\n";
 
@@ -212,7 +214,6 @@ int run_fw(const std::filesystem::path& firmware_directory, const rtw89::ax::Log
     std::string failure;
     bool operation_ok = false;
     bool power_attempted = false;
-
     if (!open_rtl8852ae(proxy, log, error)) {
         log("rtw8852a: " + error);
         proxy.close();
@@ -735,6 +736,27 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
     std::string failure;
     bool operation_ok = false;
     bool power_attempted = false;
+    const char* grant_diag_name = grant_diag == rtw89::ax::Rtw8852aGrantDiag::WOnly ? "wonly" :
+        (grant_diag == rtw89::ax::Rtw8852aGrantDiag::Scoreboard ? "scoreboard" : "none");
+    {
+        std::ostringstream profile;
+        if (loopback) {
+            profile << "rtw8852a: TX effective profile: mode=loopback coex=off grant_diag=none "
+                    << "(loopback keeps legacy RX-safe path; verified TX defaults are applied to `tx` only; RX flow unchanged)";
+        } else {
+            profile << "rtw8852a: TX effective profile: coex=" << (enable_coex ? "on" : "off")
+                    << " groups=0x" << (enable_coex ? hex8(coex_groups).substr(7) : std::string("---"))
+                    << " grant_diag=" << grant_diag_name
+                    << (enable_coex && coex_groups == rtw89::ax::kCoexTxDefaultGroups &&
+                        grant_diag == rtw89::ax::Rtw8852aGrantDiag::WOnly
+                            ? " [verified default: safe coex 0x7ef without CCA_CFG + WONLY grant]"
+                            : " [explicit override/debug profile]");
+            if (!enable_coex) profile << " (--no-coex; grant_diag explicit if non-none)";
+            else if (coex_groups == 0) profile << " (coex writes disabled by explicit mask0)";
+        }
+        log(profile.str());
+    }
+
 
     if (!open_rtl8852ae(proxy, log, error)) {
         log("rtw8852a: " + error);
@@ -773,8 +795,10 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
                     if (enable_coex) {
                         log("rtw8852a: COEX stage 1/3 btc_ntfy_poweron after MAC init, before PHY reset/BB/RF tables (read-only baseline)");
                         rtw89::ax::rtw8852a_coex_poweron(proxy, log);
+                    } else if (loopback) {
+                        log("rtw8852a: COEX skipped for loopback (legacy RX-safe path; no poweron notify/coex_init/grant_diag)");
                     } else {
-                        log("rtw8852a: COEX disabled by --no-coex (A/B experiment): skipping poweron notify / coex_init / pre-TX confirm");
+                        log("rtw8852a: COEX disabled by --no-coex (debug override): skipping poweron notify / coex_init / pre-TX confirm; grant_diag only if explicitly requested");
                     }
                     rtw89::FirmwareImage image;
                     std::string detail;
@@ -845,8 +869,10 @@ int run_tx_family(const std::filesystem::path& firmware_directory,
                                 } else if (coex_groups != rtw89::ax::kCoexGroupAll) {
                                     log("rtw8852a: COEX pre-TX partial-mask check: no enabled-group readback invariant missing (disabled groups intentionally skipped)");
                                 }
+                            } else if (loopback) {
+                                log("rtw8852a: COEX pre-TX confirm skipped (loopback legacy RX-safe path)");
                             } else {
-                                log("rtw8852a: COEX pre-TX confirm skipped (--no-coex A/B)");
+                                log("rtw8852a: COEX pre-TX confirm skipped (--no-coex debug override)");
                             }
                             if (grant_diag != rtw89::ax::Rtw8852aGrantDiag::None) {
                                 rtw89::ax::rtw8852a_grant_diag_log_status(proxy, grant_diag, "pre-TX confirm", log);
@@ -1363,6 +1389,7 @@ int wmain(int argc, wchar_t** argv) {
     bool tx_coex_groups_set = false;
     std::uint16_t tx_coex_groups = rtw89::ax::kCoexGroupAll;
     rtw89::ax::Rtw8852aGrantDiag tx_grant_diag = rtw89::ax::Rtw8852aGrantDiag::None;
+    bool tx_grant_diag_set = false;
     bool tx_bssid_set = false;
     rtw89::ax::Rtw8852aMacAddress tx_bssid{};
     unsigned tx_count = 1;
@@ -1486,17 +1513,19 @@ int wmain(int argc, wchar_t** argv) {
             }
             tx_coex_groups_set = true;
         } else if (arg == L"--grant-diag") {
-            if (tx_grant_diag != rtw89::ax::Rtw8852aGrantDiag::None || ++i == argc) {
-                std::fputs("rtw8852aprobe: --grant-diag expects exactly one of scoreboard|wonly\n", stderr);
+            if (tx_grant_diag_set || ++i == argc) {
+                std::fputs("rtw8852aprobe: --grant-diag expects exactly one of scoreboard|wonly|none\n", stderr);
                 return 2;
             }
             const std::wstring_view mode(argv[i]);
             if (mode == L"scoreboard") tx_grant_diag = rtw89::ax::Rtw8852aGrantDiag::Scoreboard;
             else if (mode == L"wonly") tx_grant_diag = rtw89::ax::Rtw8852aGrantDiag::WOnly;
+            else if (mode == L"none") tx_grant_diag = rtw89::ax::Rtw8852aGrantDiag::None;
             else {
-                std::fputs("rtw8852aprobe: --grant-diag expects scoreboard|wonly\n", stderr);
+                std::fputs("rtw8852aprobe: --grant-diag expects scoreboard|wonly|none\n", stderr);
                 return 2;
             }
+            tx_grant_diag_set = true;
         } else if (arg == L"--bssid") {
             if (tx_bssid_set || ++i == argc || !parse_mac_wide(argv[i], tx_bssid)) {
                 std::fputs("rtw8852aprobe: --bssid expects aa:bb:cc:dd:ee:ff\n", stderr); return 2;
@@ -1567,12 +1596,33 @@ int wmain(int argc, wchar_t** argv) {
         (tx_no_coex && command != Command::Tx) ||
         (tx_coex_groups_set && command != Command::Tx) ||
         (tx_no_coex && tx_coex_groups_set) ||
-        (tx_grant_diag != rtw89::ax::Rtw8852aGrantDiag::None && command != Command::Tx) ||
+        (tx_grant_diag_set && command != Command::Tx) ||
         (tx_bssid_set && (!tx_qos_null || command != Command::Tx)) ||
         (tx_qos_null && (!tx_bssid_set || tx_broadcast || tx_ssid_set)) ||
         (tx_ssid_set && !tx_broadcast)) {
         std::fputs(kUsage, stderr);
         return 2;
+    }
+
+    // Resolve the verified TX profile here.  Defaults apply only to the real
+    // over-air `tx` command.  rx and loopback keep their previously validated
+    // RX-safe path (no coex/WONLY changes).  Explicit debug flags override.
+    bool effective_coex = false;
+    std::uint16_t effective_groups = tx_coex_groups;
+    rtw89::ax::Rtw8852aGrantDiag effective_grant = tx_grant_diag;
+    if (command == Command::Tx) {
+        if (tx_no_coex) {
+            effective_coex = false;
+            if (!tx_grant_diag_set) effective_grant = rtw89::ax::Rtw8852aGrantDiag::None;
+        } else {
+            effective_coex = true;
+            if (!tx_coex_groups_set) effective_groups = rtw89::ax::kCoexTxDefaultGroups;
+            if (!tx_grant_diag_set) effective_grant = rtw89::ax::Rtw8852aGrantDiag::WOnly;
+        }
+    } else { // loopback (and no other command reaches this dispatcher)
+        effective_coex = false;
+        effective_groups = 0;
+        effective_grant = rtw89::ax::Rtw8852aGrantDiag::None;
     }
 
     std::ofstream log_file;
@@ -1603,5 +1653,5 @@ int wmain(int argc, wchar_t** argv) {
     return run_tx_family(fw_dir, log, command == Command::Loopback, rx_channel,
                          rx_width, tx_count, tx_rate_mbps, tx_country, tx_mac,
                          tx_broadcast, tx_ssid, tx_allow_no_echo, tx_qos_null, tx_bssid,
-                         !tx_no_coex, tx_coex_groups, tx_grant_diag);
+                         effective_coex, effective_groups, effective_grant);
 }
