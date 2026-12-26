@@ -614,10 +614,10 @@ public static class CardCatalog
         // RTL8852CE, RTL8852BE (B852/B85B), RTL8922AE (8922/892B), RTL8852AE (8852),
         // RTL8821CE (C821), MT7902, MT7925 and its RZ717 ID (#195), five MT7922/MT7921/MT7920 IDs,
         // three MT7927 IDs, Qualcomm WCN7850 (17CB:1107), the RTL8832CU USB adapter
-        // and the RTL8821CU and RTL8811CU USB adapters: 45 active profiles.
+        // and the RTL8821CU and RTL8811CU USB adapters: 47 active profiles.
         string[] intel = ["43F0", "A0F0", "02F0", "06F0", "34F0", "3DF0", "4DF0",
                           "2723", "2725", "7A70", "7AF0", "51F0", "51F1", "54F0", "7F70", "7740", "A840", "7E40", "E440"];
-        Check(ActiveProfiles.Count == intel.Length + 26, $"{ActiveProfiles.Count} active profiles, expected {intel.Length + 26}");
+        Check(ActiveProfiles.Count == intel.Length + 28, $"{ActiveProfiles.Count} active profiles, expected {intel.Length + 28}");
         Check(AllProfiles.Count == ActiveProfiles.Count, $"{AllProfiles.Count} total profiles, expected {ActiveProfiles.Count}");
         foreach (var dev in intel)
         {

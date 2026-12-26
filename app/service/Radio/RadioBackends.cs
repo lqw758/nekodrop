@@ -198,7 +198,7 @@ public static class RadioBackends
     public static RadioVendor VendorOf(ChipKind chip) => chip switch
     {
         ChipKind.Iwx or ChipKind.Iwm => RadioVendor.Intel,
-        ChipKind.Rtl8852 or ChipKind.Rtl8821 or ChipKind.Rtl8852Usb or ChipKind.Rtl8821Usb or ChipKind.Rtl8851Usb or ChipKind.Rtw89 => RadioVendor.Realtek,
+        ChipKind.Rtl8852 or ChipKind.Rtl8821 or ChipKind.Rtl8852Usb or ChipKind.Rtl8821Usb or ChipKind.Rtl8851Usb or ChipKind.Rtw89 or ChipKind.Rtw8852a => RadioVendor.Realtek,
         ChipKind.Mt7902 or ChipKind.Mt7925 or ChipKind.Mt792x or ChipKind.Mt7927 => RadioVendor.MediaTek,
         ChipKind.QcaWcn7850 => RadioVendor.Qualcomm,
         _ => throw new NotSupportedException($"no vendor for chip {chip}"),
