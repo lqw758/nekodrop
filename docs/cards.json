@@ -1,5 +1,5 @@
 {
-  "asOf": "2026-12-22",
+  "asOf": "2026-12-26",
   "cards": [
     {"vendor":"Intel","name":"AX201 · Qu/QuZ","ids":["8086:02F0","8086:06F0","8086:34F0","8086:3DF0","8086:4DF0","8086:43F0","8086:A0F0"],"tier":"diamond","mode":"both","zh":"常见 CNVi 版本，勿与 SoF/HR2 混用。","en":"Common CNVi, not SoF/HR2.","refs":[]},
     {"vendor":"Intel","name":"AX200","ids":["8086:2723"],"tier":"diamond","mode":"both","zh":"竞速榜同时模式双向均速均超过 20 MB/s。","en":"Both concurrent race averages exceed 20 MB/s.","refs":[1,4],"speed":[37.82,38.99]},
@@ -30,6 +30,7 @@
     {"vendor":"Realtek","name":"RTL8821CE","ids":["10EC:C821"],"tier":"silver","mode":"demand","zh":"Mac 双向已验证，3.5.0 正式版复测通过。","en":"Two-way Mac transfer confirmed on 3.5.0 Stable.","refs":[565]},
     {"vendor":"Realtek","name":"RTL8832CU / RTL8852CU · USB","ids":["2357:0150"],"tier":"gold","mode":"usb","zh":"TP-Link，200 MB 双向实测。","en":"TP-Link, 200 MB both ways.","refs":[531]},
     {"vendor":"Realtek","name":"RTL8821CU · USB","ids":["0BDA:C820"],"tier":"silver","mode":"usb","zh":"仅 MI_02；须禁用内置 MI_00 蓝牙，并搭配支持 BLE 外设角色的外置蓝牙。","en":"MI_02 only. Disable onboard MI_00 Bluetooth and use an external BLE adapter with peripheral support.","refs":[525,599],"board":"MI_02"},
+    {"vendor":"Realtek","name":"RTL8851BU · USB","ids":["0BDA:B851"],"tier":"bronze","mode":"usb","zh":"实验性：原生 8851B 射频；BLE/AWDL 共存、双向 1 GB AirDrop（PC→iPhone 4.6 MiB/s，iPhone→PC 7.5 MiB/s）和内置蓝牙配对均已验证。仅按需接管；不支持同卡并发 Wi-Fi。详见 RTL8851BU.md。","en":"Experimental: native 8851B RF; BLE/AWDL coexistence, two-way 1 GB AirDrop (PC→iPhone 4.6 MiB/s, iPhone→PC 7.5 MiB/s) and built-in Bluetooth pairing verified. On-demand only; concurrent Wi-Fi not supported. See RTL8851BU.md.","refs":[],"board":"MI_02"},
     {"vendor":"Realtek","name":"RTL8811CU · USB","ids":["0BDA:C811"],"tier":"silver","mode":"usb","zh":"单 Wi-Fi 接口，已有照片双向实测；大文件待测。","en":"Wi-Fi only. Photos tested both ways; retest large files.","refs":[614]},
     {"vendor":"Intel","name":"AC 9560 · Jefferson Peak","ids":["8086:A370"],"tier":"silver","mode":"demand","zh":"实验性按需，社区有双向记录，仅 A370。","en":"Experimental on-demand, community two-way results, A370 only.","refs":[653,659]},
     {"vendor":"Qualcomm","name":"WCN7850 · FastConnect 7800","ids":["17CB:1107"],"tier":"silver","mode":"demand","zh":"仅自动接管已验证的 E0F7105B（BDF：bus=pci,vendor=17cb,device=1107,subsystem-vendor=105b,subsystem-device=e0f7,qmi-chip-id=2,qmi-board-id=255）；单机双向实测（收 23.1 / 发 30.8 MiB/s）及 qcwlan 归还。","en":"Automatic takeover restricted to verified E0F7105B (BDF: bus=pci,vendor=17cb,device=1107,subsystem-vendor=105b,subsystem-device=e0f7,qmi-chip-id=2,qmi-board-id=255); one-PC two-way (23.1 MiB/s RX / 30.8 MiB/s TX) and qcwlan restore.","refs":[670],"board":"E0F7105B"},

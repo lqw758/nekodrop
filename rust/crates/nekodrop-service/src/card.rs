@@ -526,8 +526,17 @@ mod platform {
         DI_FLAGSEX_ALLOWEXCLUDEDDRVS, DI_QUIETINSTALL, DN_STARTED, HDEVINFO,
         SPDIT_COMPATDRIVER, SPDRP_CLASS, SPDRP_DEVICEDESC, SPDRP_FRIENDLYNAME, SPDRP_SERVICE,
         SP_DEVINFO_DATA, SP_DEVINSTALL_PARAMS_W, SP_DRVINFO_DATA_V2_W,
+        CM_Get_Device_Interface_ListW, CM_Get_Device_Interface_List_SizeW,
+        CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
     };
-    use windows_sys::Win32::Foundation::{GetLastError, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Devices::Usb::{
+        WinUsb_Free, WinUsb_Initialize, WinUsb_ReadPipe, WinUsb_SetPipePolicy,
+        WinUsb_WritePipe, PIPE_TRANSFER_TIMEOUT, WINUSB_INTERFACE_HANDLE,
+    };
+    use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
     use windows_sys::Win32::System::Registry::{
         RegCloseKey, RegOpenKeyExW, RegQueryValueExW, HKEY, HKEY_LOCAL_MACHINE, KEY_READ,
         REG_EXPAND_SZ, REG_SZ,
@@ -536,6 +545,8 @@ mod platform {
     const INSTALLFLAG_FORCE: u32 = 0x1;
     const DIIDFLAG_NOFINISHINSTALLUI: u32 = 0x2;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const GENERIC_READ: u32 = 0x8000_0000;
+    const GENERIC_WRITE: u32 = 0x4000_0000;
 
     /// `{4d36e972-e325-11ce-bfc1-08002be10318}` — Windows Net device setup class GUID.
     const NET_CLASS_GUID: GUID = GUID {
@@ -550,6 +561,14 @@ mod platform {
         data2: 0,
         data3: 0,
         data4: [0; 8],
+    };
+
+    /// `{a5dcbf10-6530-11d2-901f-00c04fb951ed}` — USB device interface GUID.
+    const USB_DEVICE_GUID: GUID = GUID {
+        data1: 0xa5dc_bf10,
+        data2: 0x6530,
+        data3: 0x11d2,
+        data4: [0x90, 0x1f, 0x00, 0xc0, 0x4f, 0xb9, 0x51, 0xed],
     };
 
     #[link(name = "newdev")]
@@ -580,8 +599,7 @@ mod platform {
     /// Targets only the RTK Driver Storage CD, identified by its storage device
     /// descriptor, never another CD. Returns true once a supported card appears.
     pub fn switch_realtek_cd_mode() -> bool {
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::Storage::FileSystem::{CreateFileW, GetDriveTypeW, GetLogicalDrives};
+        use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, GetLogicalDrives};
         use windows_sys::Win32::System::IO::DeviceIoControl;
 
         const GENERIC_READ: u32 = 0x8000_0000;
@@ -596,8 +614,15 @@ mod platform {
 
         // Only switch when a Realtek USB adapter is actually in driver-CD mode
         // (0bda:1a2b); never eject an unrelated Realtek driver CD.
-        if !realtek_cd_mode_present() {
+        let Some(instance) = realtek_cd_mode_instance() else {
             return false;
+        };
+        // When the modified NekoDrop WinUSB package is already bound to the
+        // ZeroCD identity, there is no CD-ROM handle to eject. Drive the same
+        // SCSI START STOP UNIT command over WinUSB directly, as usb_modeswitch
+        // does for 0bda:1a2b.
+        if eject_realtek_winusb(&instance) {
+            return wait_for_supported_card(Duration::from_secs(10));
         }
         let drives = unsafe { GetLogicalDrives() };
         for i in 0..26u32 {
@@ -657,16 +682,164 @@ mod platform {
                 DeviceIoControl(h, IOCTL_STORAGE_EJECT_MEDIA, std::ptr::null(), 0, std::ptr::null_mut(), 0, &mut returned, std::ptr::null_mut());
                 CloseHandle(h);
             }
-            let deadline = Instant::now() + Duration::from_secs(10);
-            while Instant::now() < deadline {
-                if find(None).is_some() {
-                    return true;
-                }
-                std::thread::sleep(Duration::from_millis(500));
-            }
-            return find(None).is_some();
+            return wait_for_supported_card(Duration::from_secs(10));
         }
         false
+    }
+
+    fn wait_for_supported_card(timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if find(None).is_some() {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        find(None).is_some()
+    }
+
+    /// The first present USB interface path for `instance`, or empty.
+    fn usb_device_interface_path(instance: &str) -> Vec<u16> {
+        let device_w = to_wide(instance);
+        let mut len = 0u32;
+        let cr = unsafe {
+            CM_Get_Device_Interface_List_SizeW(
+                &mut len,
+                &USB_DEVICE_GUID,
+                device_w.as_ptr(),
+                CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+            )
+        };
+        if cr != 0 || len <= 1 {
+            return Vec::new();
+        }
+        let mut buf = vec![0u16; len as usize];
+        let cr = unsafe {
+            CM_Get_Device_Interface_ListW(
+                &USB_DEVICE_GUID,
+                device_w.as_ptr(),
+                buf.as_mut_ptr(),
+                len,
+                CM_GET_DEVICE_INTERFACE_LIST_PRESENT,
+            )
+        };
+        if cr != 0 {
+            return Vec::new();
+        }
+        let Some(end) = buf.iter().position(|&c| c == 0) else {
+            return Vec::new();
+        };
+        if end == 0 {
+            return Vec::new();
+        }
+        buf.truncate(end + 1);
+        buf
+    }
+
+    /// `usb_modeswitch` StandardEject over an already-bound WinUSB interface.
+    /// The 0bda:1a2b driver-CD node exposes one bulk mass-storage interface:
+    /// OUT 0x05, IN 0x84. True once the command is sent: the adapter may leave the
+    /// bus before it answers, so the caller waits for the Wi-Fi card instead.
+    fn eject_realtek_winusb(instance: &str) -> bool {
+        let path = usb_device_interface_path(instance);
+        if path.is_empty() {
+            return false;
+        }
+        let handle = unsafe {
+            CreateFileW(
+                path.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                std::ptr::null_mut(),
+            )
+        };
+        if handle == INVALID_HANDLE_VALUE {
+            return false;
+        }
+        let mut winusb: WINUSB_INTERFACE_HANDLE = std::ptr::null_mut();
+        if unsafe { WinUsb_Initialize(handle, &mut winusb) } == 0 {
+            unsafe { CloseHandle(handle) };
+            return false;
+        }
+        let out_pipe = 0x05u8;
+        let in_pipe = 0x84u8;
+        let timeout_ms = 2000u32;
+        unsafe {
+            WinUsb_SetPipePolicy(
+                winusb,
+                out_pipe,
+                PIPE_TRANSFER_TIMEOUT,
+                std::mem::size_of::<u32>() as u32,
+                (&timeout_ms as *const u32).cast(),
+            );
+            WinUsb_SetPipePolicy(
+                winusb,
+                in_pipe,
+                PIPE_TRANSFER_TIMEOUT,
+                std::mem::size_of::<u32>() as u32,
+                (&timeout_ms as *const u32).cast(),
+            );
+        }
+        let cbw = scsi_start_stop_eject_cbw(0x8851_2a2b);
+        let mut sent = 0u32;
+        let wrote = unsafe {
+            WinUsb_WritePipe(
+                winusb,
+                out_pipe,
+                cbw.as_ptr(),
+                cbw.len() as u32,
+                &mut sent,
+                std::ptr::null(),
+            )
+        };
+        let mut csw = [0u8; 13];
+        let mut got = 0u32;
+        let issued = wrote != 0 && sent == cbw.len() as u32;
+        unsafe {
+            if issued {
+                WinUsb_ReadPipe(
+                    winusb,
+                    in_pipe,
+                    csw.as_mut_ptr(),
+                    csw.len() as u32,
+                    &mut got,
+                    std::ptr::null(),
+                );
+            }
+            WinUsb_Free(winusb);
+            CloseHandle(handle);
+        }
+        issued
+    }
+
+    fn scsi_start_stop_eject_cbw(tag: u32) -> [u8; 31] {
+        let mut cbw = [0u8; 31];
+        cbw[0..4].copy_from_slice(&0x4342_5355u32.to_le_bytes()); // "USBC"
+        cbw[4..8].copy_from_slice(&tag.to_le_bytes());
+        cbw[8..12].copy_from_slice(&0u32.to_le_bytes()); // no data
+        cbw[12] = 0; // host to device
+        cbw[13] = 0; // LUN 0
+        cbw[14] = 6; // CDB length
+        cbw[15] = 0x1b; // SCSI START STOP UNIT
+        cbw[19] = 0x02; // LoEj=1, Start=0: eject
+        cbw
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn realtek_zero_cd_cbw_is_scsi_start_stop_eject() {
+        let cbw = scsi_start_stop_eject_cbw(0x8851_2a2b);
+        assert_eq!(&cbw[0..4], b"USBC");
+        assert_eq!(&cbw[4..8], &0x8851_2a2bu32.to_le_bytes());
+        assert_eq!(&cbw[8..12], &0u32.to_le_bytes());
+        assert_eq!(cbw[12], 0);
+        assert_eq!(cbw[13], 0);
+        assert_eq!(cbw[14], 6);
+        assert_eq!(cbw[15], 0x1b);
+        assert_eq!(cbw[19], 0x02);
     }
 
     fn descriptor_string(buf: &[u8], offset: usize) -> String {
@@ -679,7 +852,7 @@ mod platform {
 
     /// True when a Realtek USB adapter sits in driver-CD mode (USB\VID_0BDA&PID_1A2B).
     /// Gates the eject so an unrelated Realtek driver CD is never touched.
-    fn realtek_cd_mode_present() -> bool {
+    fn realtek_cd_mode_instance() -> Option<String> {
         let bus_w = to_wide("USB");
         let set = unsafe {
             SetupDiGetClassDevsW(
@@ -690,9 +863,9 @@ mod platform {
             )
         };
         if set == 0 || set == INVALID_HANDLE_VALUE as isize {
-            return false;
+            return None;
         }
-        let mut found = false;
+        let mut found = None;
         let mut idx = 0u32;
         loop {
             let mut data = SP_DEVINFO_DATA {
@@ -705,11 +878,9 @@ mod platform {
                 break;
             }
             idx += 1;
-            if dev_instance_id(set, &mut data)
-                .to_ascii_uppercase()
-                .starts_with("USB\\VID_0BDA&PID_1A2B")
-            {
-                found = true;
+            let id = dev_instance_id(set, &mut data);
+            if id.to_ascii_uppercase().starts_with("USB\\VID_0BDA&PID_1A2B") {
+                found = Some(id);
                 break;
             }
         }
@@ -872,19 +1043,19 @@ mod platform {
         profile.hardware_id()
     }
 
-    /// For the composite Realtek RTL8821CU (0BDA:C820) the Wi-Fi function is the
-    /// USB interface MI_02; returns its instance and devnode when present.
-    fn rtl8821cu_function(
+    /// Composite Realtek Wi-Fi+Bluetooth adapters (C820, B851) put WLAN on
+    /// interface MI_02; return that function's instance and devnode.
+    fn realtek_usb_wlan_function(
         set: HDEVINFO,
         profile: &AdapterProfile,
     ) -> Option<(String, SP_DEVINFO_DATA)> {
         if profile.bus != RadioBusKind::Usb
             || !profile.vendor_id.eq_ignore_ascii_case("0BDA")
-            || !profile.device_id.eq_ignore_ascii_case("C820")
+            || !matches!(profile.device_id.to_ascii_uppercase().as_str(), "C820" | "B851")
         {
             return None;
         }
-        const PREFIX: &str = "USB\\VID_0BDA&PID_C820&MI_02";
+        let prefix = format!("USB\\VID_0BDA&PID_{}&MI_02", profile.device_id.to_ascii_uppercase());
         let mut idx = 0u32;
         loop {
             let mut data = SP_DEVINFO_DATA {
@@ -899,10 +1070,10 @@ mod platform {
             idx += 1;
             let id = dev_instance_id(set, &mut data);
             let upper = id.to_ascii_uppercase();
-            if upper == PREFIX
-                || (upper.len() > PREFIX.len()
-                    && upper.starts_with(PREFIX)
-                    && upper.as_bytes()[PREFIX.len()] == b'\\')
+            if upper == prefix
+                || (upper.len() > prefix.len()
+                    && upper.starts_with(prefix.as_str())
+                    && upper.as_bytes()[prefix.len()] == b'\\')
             {
                 return Some((id, data));
             }
@@ -999,9 +1170,8 @@ mod platform {
                 if let Some(profile) =
                     match_active(&id).or_else(|| card_catalog::match_profile(plugins, &id).cloned())
                 {
-                    // A composite USB adapter (RTL8821CU 0BDA:C820): drive its Wi-Fi
-                    // function (USB interface MI_02), not the composite parent.
-                    let card = match rtl8821cu_function(set, &profile) {
+                    // Drive the WLAN function (MI_02), leaving MI_00 Bluetooth on Windows.
+                    let card = match realtek_usb_wlan_function(set, &profile) {
                         Some((cid, mut cdata)) => describe(set, &mut cdata, cid, profile),
                         None => describe(set, &mut data, id, profile),
                     };
@@ -1063,7 +1233,7 @@ mod platform {
                     .or_else(|| match_active(&id))
                     .or_else(|| card_catalog::match_profile(plugins, &id).cloned());
                 if let Some(profile) = profile {
-                    let card = match rtl8821cu_function(set, &profile) {
+                    let card = match realtek_usb_wlan_function(set, &profile) {
                         Some((cid, mut cdata)) => describe(set, &mut cdata, cid, profile),
                         None => describe(set, &mut data, id, profile),
                     };

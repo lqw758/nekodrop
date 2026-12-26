@@ -51,6 +51,41 @@ if ($LASTEXITCODE -ne 0) { throw 'RTL8821CE patch failed' }
 & python -I "$PSScriptRoot\patch-radio-8821cu-throughput.py" $winawdl
 if ($LASTEXITCODE -ne 0) { throw 'RTL8821CU throughput patch failed' }
 
+# RTL8851BU (0BDA:B851): first USB bring-up. Its own cut-selected firmware is
+# extracted into devourer's ignored HAL tree; MAC/PHY fallback limits are
+# documented in docs/RTL8851BU.md. Keep this last: it extends the patched
+# Kestrel variant and USB radio dispatch.
+& "$PSScriptRoot\fetch-rtl8851b-fw.ps1"
+& python -I "$PSScriptRoot\patch-radio-8851bu.py" $winawdl
+if ($LASTEXITCODE -ne 0) { throw 'RTL8851BU bring-up patch failed' }
+
+# RTL8851BU shares its single antenna between Wi-Fi and the Windows Bluetooth
+# function. Restore the vendor's RTK_MODE + INNER PTA state instead of the
+# inherited Wi-Fi-only antenna pin; otherwise BLE waits until AirDrop stops.
+& python -I "$PSScriptRoot\patch-radio-8851bu-coex.py" $winawdl
+if ($LASTEXITCODE -ne 0) { throw 'RTL8851BU coexistence patch failed' }
+
+# RTL8851BU has its own complete CCTL table defaults (rates, path maps,
+# response reference and 16-us nominal padding). The inherited partial 8852B
+# update leaves those fields zero; complete them before role creation.
+& python -I "$PSScriptRoot\patch-radio-8851bu-cctl.py" $winawdl
+if ($LASTEXITCODE -ne 0) { throw 'RTL8851BU CCTL patch failed' }
+
+# RTL8851BU's vendor descriptor path fills the WD checksum in dword4[15:0].
+& python -I "$PSScriptRoot\patch-radio-8851bu-txdesc.py" $winawdl
+if ($LASTEXITCODE -ne 0) { throw 'RTL8851BU TX descriptor patch failed' }
+
+# RTL8851B owns its scheduler pause bitmap in firmware once FWDL is ready;
+# use the vendor hw_sch_tx_en_h2c_pkt update so queued frames egress.
+& python -I "$PSScriptRoot\patch-radio-8851bu-tx-scheduler.py" $winawdl
+if ($LASTEXITCODE -ne 0) { throw 'RTL8851BU TX scheduler patch failed' }
+
+# RTL8851BU runtime fixes proven on hardware: its own USB2 DLE/HFC page
+# quotas, BTCCA gate release, USR_TX_RPT done_ack semantics, 1SS 6M/QoS
+# unicast, and a bounded USB TX backlog wait.
+& python -I "$PSScriptRoot\patch-radio-8851bu-runtime.py" $winawdl
+if ($LASTEXITCODE -ne 0) { throw 'RTL8851BU runtime patch failed' }
+
 $vcpkgCandidates = New-Object System.Collections.Generic.List[string]
 foreach ($c in $env:VCPKG_ROOT, $env:VCPKG_INSTALLATION_ROOT, 'C:\vcpkg') {
   if ($c) { $vcpkgCandidates.Add($c) }

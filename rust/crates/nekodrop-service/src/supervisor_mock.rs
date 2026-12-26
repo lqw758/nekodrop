@@ -375,6 +375,27 @@ fn only_concurrent_be200_and_be201_disable_awdl_rotation() {
     }
 }
 
+/// RTL8851BU keeps its radio MAC on demand. Black-hole watchdog rotation
+/// would invalidate the address its mDNS announces while a receiver has not
+/// answered the first probe yet.
+#[test]
+fn rtl8851bu_disables_awdl_black_hole_rotation() {
+    use crate::card_catalog::match_active;
+    let profile = match_active(r"USB\VID_0BDA&PID_B851&MI_02\7&14814B67&0&0002").unwrap();
+    let h = Arc::new(MockHardwareBackend::with_profile(profile));
+    let s = Supervisor::with_backend(ServiceConfig::default(), &RadioPluginHost::default(), h.clone());
+    let t = Instant::now();
+    s.boot();
+    s.tick(t);
+    s.dispatch(1, &json!({"do":"wake"}), t);
+    s.tick(t);
+    h.line("ready on channel 149");
+    s.tick(t + sec(1));
+    let m = h.state();
+    assert!(m.awdl);
+    assert!(m.ops.iter().any(|op| op == "awdld -R"), "ops: {:?}", m.ops);
+}
+
 /// awdld without IPv6 on awdl0: looked into once, and started again once mended (#504).
 #[cfg_attr(test, test)]
 fn awdl_ipv6_is_mended_once() {

@@ -63,6 +63,8 @@ pub enum ChipKind {
     Rtl8821,
     Rtl8852Usb,
     Rtl8821Usb,
+    /// RTL8851BU (0BDA:B851, AX 1SS): native 8851B BB/RF on the Kestrel USB daemon.
+    Rtl8851Usb,
     Rtw89,
     Mt7902,
     Mt7925,
@@ -73,7 +75,7 @@ pub enum ChipKind {
 }
 
 impl ChipKind {
-    /// All 11 built-in chip kinds (excluding external `Plugin`).
+    /// All 12 built-in chip kinds (excluding external `Plugin`).
     pub const BUILTINS: &'static [ChipKind] = &[
         ChipKind::Iwx,
         ChipKind::Iwm,
@@ -81,6 +83,7 @@ impl ChipKind {
         ChipKind::Rtl8821,
         ChipKind::Rtl8852Usb,
         ChipKind::Rtl8821Usb,
+        ChipKind::Rtl8851Usb,
         ChipKind::Rtw89,
         ChipKind::Mt7902,
         ChipKind::Mt7925,
@@ -179,6 +182,14 @@ impl AdapterCapabilities {
     /// RTL8821CU (USB, Jaguar2 C8821C): the same devourer radio over WinUSB, monitor/inject only,
     /// 1T1R, no HE80, and WinUSB maps no register BAR.
     pub const RTL8821_USB: Self = Self {
+        supports_concurrent_wifi: false,
+        supports_fast_send: false,
+        supports_aggregate: false,
+        min_bar_bytes: 0,
+        station_on_24ghz: true,
+    };
+    /// RTL8851BU: native 8851B 1SS BB/RF over WinUSB, on demand only.
+    pub const RTL8851_USB: Self = Self {
         supports_concurrent_wifi: false,
         supports_fast_send: false,
         supports_aggregate: false,
@@ -366,12 +377,12 @@ pub fn parse_pnp_id(instance_id: &str) -> Option<(RadioBus, String, String)> {
     None
 }
 
-/// 0BDA:C820 is composite: &MI_02 is its WLAN function; MI_00 is Bluetooth
-/// and any other interface must not be classified as the Wi-Fi card.
-fn is_rtl8821_non_wlan_function(instance_id: &str) -> bool {
-    const PREFIX: &str = "USB\\VID_0BDA&PID_C820&MI_";
+/// Composite Realtek Wi-Fi/Bluetooth adapters expose WLAN on MI_02. MI_00 and
+/// every other function must stay with the Windows Bluetooth stack.
+fn is_rtl_composite_non_wlan_function(instance_id: &str) -> bool {
     let upper = instance_id.to_ascii_uppercase();
-    let Some(rest) = upper.strip_prefix(PREFIX) else {
+    const PREFIXES: [&str; 2] = ["USB\\VID_0BDA&PID_C820&MI_", "USB\\VID_0BDA&PID_B851&MI_"];
+    let Some(rest) = PREFIXES.iter().find_map(|prefix| upper.strip_prefix(prefix)) else {
         return false;
     };
     let function_id = rest.split(|c| c == '&' || c == '\\').next().unwrap_or("");
@@ -884,6 +895,26 @@ pub fn builtin_profiles() -> Vec<AdapterProfile> {
             plugin_id: None,
             plugin_launch: None,
         },
+        // Realtek RTL8851BU: AX 1SS combo, WLAN MI_02 only; MI_00 stays with
+        // Microsoft Bluetooth. Native 8851B BB/RF tables and calibration run
+        // through the Kestrel USB daemon; On-Demand only.
+        AdapterProfile {
+            vendor_id: "0BDA".to_string(),
+            device_id: "B851".to_string(),
+            vendor_name: "Realtek".to_string(),
+            family_name: "RTL8851BU (USB, experimental)".to_string(),
+            chip: ChipKind::Rtl8851Usb,
+            capabilities: AdapterCapabilities::RTL8851_USB,
+            bus: RadioBus::Usb,
+            active: true,
+            radio_family: None,
+            proxy_inf_name: USB_PROXY_INF.to_string(),
+            proxy_service: USB_PROXY_SERVICE.to_string(),
+            proxy_provider: PROXY_PROVIDER.to_string(),
+            vendor_provider_patterns: to_string_vec(REALTEK_PROVIDERS),
+            plugin_id: None,
+            plugin_launch: None,
+        },
     ]
 }
 
@@ -959,7 +990,7 @@ pub fn classify_instance_id_with_plugins(
     plugin_profiles: &[AdapterProfile],
 ) -> Option<AdapterProfile> {
     if let Some((bus, vendor, device)) = parse_pnp_id(instance_id) {
-        if is_rtl8821_non_wlan_function(instance_id) {
+        if is_rtl_composite_non_wlan_function(instance_id) {
             return None;
         }
         if matches_prefix_id(instance_id, r"PCI\VEN_8086&DEV_51F0&SUBSYS_02448086") {
@@ -1238,6 +1269,9 @@ pub fn manual_profile(instance_or_hw_id: &str, model_key: &str) -> Option<Adapte
     {
         return None;
     }
+    if m.chip == ChipKind::Rtl8821Usb && d == "B851" {
+        return None;
+    }
     // An MT7925 or MT7927 picked as its MT7902 sibling still runs its own path (--mt7925 / --mt7927).
     let chip = if m.chip == ChipKind::Mt7902 && matches!(d.as_str(), "7925" | "0717") {
         ChipKind::Mt7925
@@ -1348,9 +1382,9 @@ mod tests {
     }
 
     #[test]
-    fn catalog_has_44_active_unique_valid_profiles() {
+    fn catalog_has_45_active_unique_valid_profiles() {
         let profiles = builtin_profiles();
-        assert_eq!(profiles.len(), 44);
+        assert_eq!(profiles.len(), 45);
         assert!(profiles.iter().all(|p| p.active));
 
         let mut seen = HashSet::new();
@@ -1636,6 +1670,22 @@ mod tests {
         assert_eq!(c811.capabilities, AdapterCapabilities::RTL8821_USB);
         assert_eq!(c811.bus, RadioBus::Usb);
         assert!(match_active(r"USB\VID_0BDA&PID_C8110\1").is_none());
+    }
+
+    #[test]
+    fn rtl8851bu_profile_owns_only_the_wlan_function() {
+        let id = r"USB\VID_0BDA&PID_B851&MI_02\7&14814B67&0&0002";
+        let p = match_active(id).expect("B851 MI_02 must be active");
+        assert_eq!(p.vendor_id, "0BDA");
+        assert_eq!(p.device_id, "B851");
+        assert_eq!(p.chip, ChipKind::Rtl8851Usb);
+        assert_eq!(p.bus, RadioBus::Usb);
+        assert_eq!(p.capabilities, AdapterCapabilities::RTL8851_USB);
+        assert_eq!(p.proxy_inf_name, "nekodrop_winusb.inf");
+        assert!(match_active(r"USB\VID_0BDA&PID_B851&MI_00\7&14814B67&0&0000").is_none());
+        assert!(match_active(r"USB\VID_0BDA&PID_B851&MI_01\7&14814B67&0&0001").is_none());
+        assert!(manual_profile(id, "rtl8821cu").is_none());
+        assert!(manual_profile(id, "rtl8811cu").is_none());
     }
 
     #[test]
