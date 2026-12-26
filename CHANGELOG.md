@@ -6,6 +6,14 @@
 
 ---
 
+## Unreleased
+
+- **主题**：像素边框的主题在列表和网格视图里不再缺外框；新增 `Highlight` 颜色，用于正在连接的 Wi-Fi 卡片和请求发送的设备。
+- **商店**：上架「像素多巴胺」主题。主题指南补充了配色、像素图、图标和上架说明。
+
+- **Themes**: cards with pixel outlines are no longer cut off in the list and grid views. The new `Highlight` colour sets the connected Wi-Fi card and a device that is asking to send.
+- **Store**: the Pixel Pop theme is available. The theme guide now covers page colours, pixel art, icons and publishing.
+
 ## v3.7.0 (Preview / 预览版)
 
 这一版主要按 [@loikuan](https://github.com/loikuan) 在 #771 里的逐条反馈修改，感谢这么细的整理。
