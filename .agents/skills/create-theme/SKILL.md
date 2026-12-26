@@ -23,7 +23,7 @@ When nekodrop's MCP server is connected, use its tools. `theme_get` reads a them
    nekodrop.exe --demo --dark --settings --theme=.\my-theme.nekotheme
    ```
 
-   `--empty`, `--receiving`, `--list`, `--grid`, `--history` and `--wifi` open the other views.
+   `--empty`, `--receiving`, `--list`, `--grid`, `--history`, `--wifi`, `--modules` and `--store` open the other views.
 
 4. Look at the main window, Settings, a dialog and an empty radar, in light and dark.
 5. Hand over the `.nekotheme` file. Dropping it on **Settings → General** installs it.

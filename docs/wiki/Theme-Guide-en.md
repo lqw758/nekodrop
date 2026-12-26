@@ -149,7 +149,7 @@ nekodrop.exe --validate-theme my-pixel.nekotheme
 nekodrop.exe --demo --theme=my-pixel.nekotheme
 ```
 
-The first lists what would be skipped. The second opens demo data and leaves a running nekodrop alone. It also takes `--dark`, `--empty` (no devices), `--receiving`, `--list` / `--grid`, `--settings`, `--history` and `--wifi`.
+The first lists what would be skipped. The second opens demo data and leaves a running nekodrop alone. It also takes `--dark`, `--empty` (no devices), `--receiving`, `--list` / `--grid`, `--settings`, `--history`, `--wifi`, `--modules` and `--store`.
 
 ## Put it in the store
 

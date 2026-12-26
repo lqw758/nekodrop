@@ -65,7 +65,7 @@ if ($Offline -or $wpf -or $BundleFirmware) {
 $iwmBuild = "$repo\build\iwmradio"
 Copy-Item "$iwmBuild\nekodrop-radio-iwm.exe" "$stage\radio\"
 if ($Offline -or $wpf -or $BundleFirmware) {
-  Copy-Item "$iwmBuild\firmware\iwlwifi-9000-pu-b0-jf-b0-46.ucode" "$stage\radio\firmware\"
+  Copy-Item "$iwmBuild\firmware\iwlwifi-9*.ucode" "$stage\radio\firmware\"
 }
 
 'radio (Qualcomm WCN7850)'

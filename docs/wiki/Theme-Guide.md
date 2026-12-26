@@ -138,7 +138,7 @@ nekodrop.exe --validate-theme my-pixel.nekotheme
 nekodrop.exe --demo --theme=my-pixel.nekotheme
 ```
 
-第一条列出会被跳过的内容，第二条用演示数据打开，不影响正在运行的 nekodrop。第二条后面还可以加：`--dark` 深色、`--empty` 没有设备、`--receiving` 接收中、`--list` / `--grid` 列表和网格、`--settings`、`--history`、`--wifi`。
+第一条列出会被跳过的内容，第二条用演示数据打开，不影响正在运行的 nekodrop。第二条后面还可以加：`--dark` 深色、`--empty` 没有设备、`--receiving` 接收中、`--list` / `--grid` 列表和网格、`--settings`、`--history`、`--wifi`、`--modules` 插件页、`--store` 商店页。
 
 ## 上架到商店
 
