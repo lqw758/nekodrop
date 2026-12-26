@@ -553,7 +553,8 @@ impl Ui {
                         }
                     }
                     child.edit.init(cx,String::new());
-                    child.prefs = Default::default();
+                    let prefs = std::mem::take(&mut child.prefs);
+                    child.prefs.shop.same_aisle(&prefs.shop);
                     if let Some(i)=settings{
                         if i==navigation::WIFI{child.begin_wireless(cx)}else if i==navigation::HISTORY{child.begin_history(cx)}else{child.begin_editor(i,cx)}
                     }
@@ -880,7 +881,7 @@ fn main() {
                 ui.state.apps.mount("plugin:preview","Preview",&page,false).is_ok()
             });
             if preview{ui.open_tab(Settings,Some(apps::FIRST),cx)}
-            else if ui.demo && args.iter().any(|a|a=="--mcp-page"){if args.iter().any(|a|a=="--mcp-active"){ui.state.mcp.enabled=true;ui.state.mcp.write=true;}ui.open_tab(Settings,Some(8),cx)}else{ui.open(ui.page, cx);}
+            else if ui.demo && args.iter().any(|a|a=="--mcp-page"){if args.iter().any(|a|a=="--mcp-active"){ui.state.mcp.enabled=true;ui.state.mcp.write=true;}ui.open_tab(Settings,Some(8),cx)}else{ui.open_tab(ui.page, Some(ui.tab), cx);}
             cx.activate(true);
         }
     });
