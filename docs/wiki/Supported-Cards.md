@@ -18,7 +18,7 @@ nekodrop 不是普通的 App，它要直接驱动网卡芯片，所以**只有�
 - **按需**：平时 Windows 照常上网，只在收发 AirDrop 时临时借用网卡，借用期间会断网。
 
 <!-- cards:begin -->
-[网卡等级与实测依据](https://nekodrop.studiozhe.com/cards/?lang=zh-CN) · 2026-12-22 · [Race](https://nekodrop.studiozhe.com/race/)
+[网卡等级与实测依据](https://nekodrop.studiozhe.com/cards/?lang=zh-CN) · 2026-12-26 · [Race](https://nekodrop.studiozhe.com/race/)
 
 已适配指主线内置。钻石：并发稳定且双向实测均达 20 MB/s；铂金：稳定并发和归还；黄金：稳定按需和归还；白银：已跑通双向但样本或能力有限；青铜：已内置待双向验证。适配中不代表当前版本可用。
 
@@ -55,6 +55,7 @@ TX / RX：竞速榜同时模式 AirDrop 累计均速各方向最高值，非峰�
 | Realtek RTL8821CE | 10EC:C821 | 按需 | Silver | Mac 双向已验证，3.5.0 正式版复测通过。 [#565](https://github.com/zheznanohana/nekodrop/issues/565) |
 | Realtek RTL8832CU / RTL8852CU · USB | 2357:0150 | 按需 · USB | Gold | TP-Link，200 MB 双向实测。 [#531](https://github.com/zheznanohana/nekodrop/issues/531) |
 | Realtek RTL8821CU · USB | 0BDA:C820 · MI_02 | 按需 · USB | Silver | 仅 MI_02；须禁用内置 MI_00 蓝牙，并搭配支持 BLE 外设角色的外置蓝牙。 [#525](https://github.com/zheznanohana/nekodrop/issues/525) [#599](https://github.com/zheznanohana/nekodrop/issues/599) |
+| Realtek RTL8851BU · USB | 0BDA:B851 · MI_02 | 按需 · USB | Bronze | 实验性：原生 8851B 射频；BLE/AWDL 共存、双向 1 GB AirDrop（PC→iPhone 4.6 MiB/s，iPhone→PC 7.5 MiB/s）和内置蓝牙配对均已验证。仅按需接管；不支持同卡并发 Wi-Fi。详见 RTL8851BU.md。  |
 | Realtek RTL8811CU · USB | 0BDA:C811 | 按需 · USB | Silver | 单 Wi-Fi 接口，已有照片双向实测；大文件待测。 [#614](https://github.com/zheznanohana/nekodrop/issues/614) |
 | Intel AC 9560 · Jefferson Peak | 8086:A370 | 按需 | Silver | 实验性按需，社区有双向记录，仅 A370。 [#653](https://github.com/zheznanohana/nekodrop/issues/653) [#659](https://github.com/zheznanohana/nekodrop/issues/659) |
 | Qualcomm WCN7850 · FastConnect 7800 | 17CB:1107 · E0F7105B | 按需 | Silver | 仅自动接管已验证的 E0F7105B（BDF：bus=pci,vendor=17cb,device=1107,subsystem-vendor=105b,subsystem-device=e0f7,qmi-chip-id=2,qmi-board-id=255）；单机双向实测（收 23.1 / 发 30.8 MiB/s）及 qcwlan 归还。 [#670](https://github.com/zheznanohana/nekodrop/issues/670) |

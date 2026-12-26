@@ -402,6 +402,10 @@ public sealed partial class Supervisor
         /* Boot time: the same for every start of awdld in this Windows session. */
         long bootSeconds = (DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64)).Ticks /
                            TimeSpan.TicksPerSecond;
+        // UtcNow and TickCount64 are sampled separately; bucket to a minute so
+        // one-second rounding jitter cannot change the address on a service
+        // restart during the same Windows boot.
+        bootSeconds = ((bootSeconds + 30) / 60) * 60;
         input.Append(bootSeconds.ToString("x16"));
         ulong hash = 14695981039346656037UL;
         foreach (char c in input.ToString()) hash = (hash ^ (byte)c) * 1099511628211UL;

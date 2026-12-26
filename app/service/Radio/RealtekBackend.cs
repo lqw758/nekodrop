@@ -12,7 +12,7 @@ public sealed class RealtekBackend : IVendorBackend
     public string VendorId => "10EC";
     /// <summary>TP-Link sells the RTL8832CU (C8852C die) under its own USB VID.</summary>
     public IReadOnlyList<string> UsbVendorIds { get; } = ["2357", "0BDA"];
-    public IReadOnlyList<IChipModule> Chips { get; } = [new Rtl8852Chip(), new Rtl8821Chip(), new Rtl8852UsbChip(), new Rtl8821UsbChip(), new Rtw89Chip()];
+    public IReadOnlyList<IChipModule> Chips { get; } = [new Rtl8852Chip(), new Rtl8821Chip(), new Rtl8852UsbChip(), new Rtl8821UsbChip(), new Rtl8851UsbChip(), new Rtw89Chip()];
 
     public IReadOnlyList<string> BuildArgs(IChipModule chip, RadioStart s)
     {
@@ -86,6 +86,19 @@ public sealed class Rtl8821UsbChip : IChipModule
             args.AddRange(["--data-rate", s.HighThroughput ? "VHT1SS_MCS9/40/SGI" : "MCS7/40"]);
         return args;
     }
+}
+
+/// <summary>RTL8851BU (USB, 0BDA:B851, AX 1SS): native 8851B BB/RF through the
+/// Kestrel USB daemon. On-demand only; MI_00 remains with Windows Bluetooth.</summary>
+public sealed class Rtl8851UsbChip : IChipModule
+{
+    public ChipKind Kind => ChipKind.Rtl8851Usb;
+    public RadioVendor Vendor => RadioVendor.Realtek;
+    public string ExeName => "nekodrop-radio-rtl.exe";
+    public ChipTraits Traits { get; } = new() { Stop = RadioStop.ExitsOnPipeClose, SingleStream = true };
+    public RadioOptions Supported(AdapterProfile profile) => RadioOptions.HighThroughput;
+    public IEnumerable<string> ChipArgs(RadioStart s) =>
+        ["--usb", $"{s.Profile.VendorId}:{s.Profile.DeviceId}".ToLowerInvariant(), "--retries", "62"];
 }
 
 /// <summary>RTL8922AE (rtw89radio/): takes --country when known.</summary>

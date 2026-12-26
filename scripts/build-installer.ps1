@@ -173,7 +173,7 @@ if ($wpf) {
   foreach ($component in 'nekodrop.exe','nekodrop.dll','nekodrop-plugin-host.exe','nekodrop-plugin-host.dll','PresentationFramework.dll','coreclr.dll') {
     if (!(Test-Path -LiteralPath "$stage\$component" -PathType Leaf)) { throw "Missing WPF rollback component: $component" }
   }
-} elseif (!$CiRust) {
+} elseif (!$CiRust -and (Get-Command npm.cmd -ErrorAction SilentlyContinue)) {
   'Typecheck and build reference UI for workspace tests (not packaged)'
   Push-Location "$repo\ui"
   try {
@@ -188,6 +188,10 @@ if ($wpf) {
   } finally { Pop-Location }
 
 }
+elseif (!$CiRust) {
+  'Skipping reference UI typecheck/build (npm not found)'
+}
+
 'Rust service and protocol workers'
 if (!$CiRust) { & "$PSScriptRoot\build-rust-client.ps1" -Wpf:$wpf }
 if ($wpf) {

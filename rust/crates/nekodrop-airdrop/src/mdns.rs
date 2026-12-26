@@ -840,6 +840,7 @@ impl Browser {
                 QueryMode::QuEphemeral => (query_qu(&qs), true),
                 QueryMode::Qm5353 => (query(&qs), false),
             };
+            log::debug!("mdns: send query step={} mode={:?} qs={} use_eph={} len={}", self.query_step, mode, qs.len(), use_eph, packet.len());
             // A failure on the optional port must not fault the shared
             // browser and evict all the devices it can still reach on 5353.
             let mut sent = false;
@@ -903,6 +904,9 @@ impl Browser {
                     let any = self.instances.feed(&self.buf[..n], *src.ip());
                     self.pacing.note(any, false);
                     self.heard += any as u64;
+                    log::debug!("mdns: rx {n}B from {} scope {} -> relevant={any}", src.ip(), src.scope_id());
+                } else {
+                    log::debug!("mdns: ignored {n}B from {} scope {} (index {} own {:?})", src.ip(), src.scope_id(), self.index, self.own);
                 }
             }
             RecvEvent::Sock(Ok(_)) => {}
@@ -916,6 +920,9 @@ impl Browser {
                     let any = self.instances.feed(&self.eph_buf[..n], *src.ip());
                     self.pacing.note(any, true);
                     self.heard += any as u64;
+                    log::debug!("mdns: eph rx {n}B from {} scope {} -> relevant={any}", src.ip(), src.scope_id());
+                } else {
+                    log::debug!("mdns: eph ignored {n}B from {} scope {} (index {})", src.ip(), src.scope_id(), self.index);
                 }
             }
             RecvEvent::Eph(Ok(_)) => {}
@@ -925,6 +932,7 @@ impl Browser {
                     let any = self.instances.feed(&packet, src_ip);
                     self.pacing.note(any, false);
                     self.heard += any as u64;
+                    log::debug!("mdns: forwarded rx {}B from {} -> relevant={any}", packet.len(), src_ip);
                 }
             }
             RecvEvent::Forwarded(Err(broadcast::error::RecvError::Lagged(_)))

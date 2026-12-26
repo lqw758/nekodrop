@@ -266,6 +266,7 @@ impl SupervisorInner {
                 crate::card_catalog::ChipKind::Rtl8821Usb
                     | crate::card_catalog::ChipKind::Rtl8821
                     | crate::card_catalog::ChipKind::Plugin  // nekodrop: plugin card, same slow start
+                    | crate::card_catalog::ChipKind::Rtl8851Usb  // nekodrop: 8851BU bring-up is also slow
             )
         });
         let startup_timed_out = self.state == RadioState::Starting
@@ -754,6 +755,7 @@ impl Supervisor {
                     crate::card_catalog::ChipKind::Rtl8821Usb
                         | crate::card_catalog::ChipKind::Rtl8821
                         | crate::card_catalog::ChipKind::Plugin  // nekodrop: plugin card, same slow start
+                        | crate::card_catalog::ChipKind::Rtl8851Usb  // nekodrop: 8851BU bring-up is also slow
                 )
             });
             need && radio
