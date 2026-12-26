@@ -541,6 +541,7 @@ impl TransferTrace {
                         Some("wifi-direct") => "tx-wifi-direct-error",
                         Some("server") => "tx-server-error",
                         Some("negotiate") => "tx-negotiate-error",
+                        Some("join") => "tx-join-error",
                         Some("transfer") => "tx-transfer-error",
                         _ => "failed",
                     },
@@ -584,7 +585,7 @@ fn station_note(wifi: &Value) -> &'static str {
 #[test]
 fn mta_send_report_uses_only_known_stages() {
     let mut trace = TransferTrace::default();
-    for (stage, expected) in [("gatt","tx-gatt-error"), ("wifi-direct","tx-wifi-direct-error"), ("private","failed")] {
+    for (stage, expected) in [("gatt","tx-gatt-error"), ("wifi-direct","tx-wifi-direct-error"), ("join","tx-join-error"), ("private","failed")] {
         trace.record(&json!({"event":"protocol.event", "protocol":"mtav1",
             "data":{"event":"send","state":"failed","reason":"private","txStage":stage}}));
         assert_eq!(trace.entries.back().unwrap().2, expected);

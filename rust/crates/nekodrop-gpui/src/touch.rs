@@ -81,6 +81,32 @@ thread_local! {
     static ACTIVE: Cell<Option<Contact>> = const { Cell::new(None) };
     static GENERATION: Cell<u64> = const { Cell::new(0) };
     static PAN: Cell<Option<Pan>> = const { Cell::new(None) };
+    static TEXT: Cell<bool> = const { Cell::new(false) };
+    static KEYBOARD: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Extra room between the title bar buttons and close, on touch screens only.
+pub fn close_gap() -> f32 {
+    gap_for(unsafe { GetSystemMetrics(SM_DIGITIZER) } as u32)
+}
+
+fn gap_for(digitizer: u32) -> f32 {
+    const READY: u32 = 0x80;
+    const TOUCH: u32 = 0x01 | 0x02; // integrated | external
+    if digitizer & READY != 0 && digitizer & TOUCH != 0 { 16. } else { 0. }
+}
+
+/// A text field took this press. With a finger, that asks for the keyboard.
+pub fn text_focused() {
+    TEXT.set(ACTIVE.get().is_some());
+}
+
+// Windows itself keeps the panel away while a hardware keyboard is attached.
+fn keyboard(hwnd: HWND, text: bool) {
+    if text || KEYBOARD.get() {
+        nekodrop_win_shell::chrome::touch_keyboard(hwnd as isize, text);
+        KEYBOARD.set(text);
+    }
 }
 
 pub fn install(hwnd: isize) {
@@ -195,6 +221,7 @@ unsafe extern "system" fn pointer(
             velocity: 0.,
             mode: Gesture::Tap,
         }));
+        TEXT.set(false);
         send(hwnd, WM_MOUSEMOVE, 0, local(x, y));
         send(hwnd, WM_LBUTTONDOWN, 1, local(x, y));
         return 0;
@@ -208,7 +235,10 @@ unsafe extern "system" fn pointer(
     let sample = c.sample(dy, Instant::now(), up);
     ACTIVE.set((!up).then_some(c));
     match c.mode {
-        Gesture::Tap if up => send(hwnd, WM_LBUTTONUP, 0, local(c.origin.0, c.origin.1)),
+        Gesture::Tap if up => {
+            send(hwnd, WM_LBUTTONUP, 0, local(c.origin.0, c.origin.1));
+            keyboard(hwnd, TEXT.replace(false));
+        }
         Gesture::Tap => {}
         Gesture::Drag => {
             send(hwnd, WM_MOUSEMOVE, 1, local(x, y));
@@ -241,6 +271,15 @@ unsafe extern "system" fn pointer(
 #[link(name = "user32")]
 unsafe extern "system" {
     fn GetDpiForWindow(hwnd: isize) -> u32;
+}
+
+#[test]
+fn only_a_ready_touch_screen_moves_the_title_bar_button() {
+    assert_eq!(gap_for(0), 0.);
+    assert_eq!(gap_for(0x01), 0.);
+    assert_eq!(gap_for(0x80 | 0x04 | 0x08), 0.); // pen only
+    assert_eq!(gap_for(0x80 | 0x01), 16.);
+    assert_eq!(gap_for(0x80 | 0x02), 16.);
 }
 
 #[test]

@@ -356,15 +356,6 @@ impl Ui {
                                 );
                             }
                         }
-                        // This scan can diagnose a disabled protocol too.
-                        let hint=thai::wrap(cx,L::t("mta.diagHint"),464.,12.);
-                        let h=forms::height(cx,&hint,464.);
-                        protocol.append(92.+h,div()
-                            .child(forms::rule(56.,0.))
-                            .child(txt(56.,22.,464.,L::t("mta.diagTitle"),13.,INK))
-                            .child(forms::note(56.,36.,464.,h,hint))
-                            .child(click(button(56.,44.+h,232.,32.,L::t("mta.diagButton"),false),
-                                80600,cx,|s,_,_|s.dispatch(live::Action::Report))));
                     }
                     if module == "mtav1"
                         && matches!(

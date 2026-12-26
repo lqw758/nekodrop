@@ -27,7 +27,7 @@ use windows_sys::Win32::System::Registry::{
 
 pub const AUMID: &str = "nekodrop.app";
 pub const MENU_PACKAGE: &str = "nekodrop.shell";
-pub const REQUIRED_MENU_PACKAGE_MINOR: u16 = 4;
+pub const REQUIRED_MENU_PACKAGE_MINOR: u16 = 5;
 const IDENTITY_KEY: &str = "Software\\Classes\\AppUserModelId\\nekodrop.app";
 
 static CONTEXT_MENU_GATE: Mutex<()> = Mutex::new(());
@@ -101,29 +101,25 @@ pub fn register_protocol(exe: &str) {
     );
 }
 
+/// Files Explorer opens with nekodrop: extension, class, class name, argument.
+const PACKAGE_FILES: [(&str, &str, &str, &str); 2] = [
+    (".nekoplugin", "nekodrop.plugin", "nekodrop plugin", "--install-plugin"),
+    (".nekotheme", "nekodrop.theme", "nekodrop theme", "--install-theme"),
+];
+
 pub fn register_plugin_files(exe: &str) {
-    let command = format!("\"{exe}\" --install-plugin \"%1\"");
-    if hkcu_get_sz(
-        "Software\\Classes\\nekodrop.plugin\\shell\\open\\command",
-        "",
-    )
-    .as_deref()
-        == Some(command.as_str())
-    {
-        return;
+    for (ext, class, name, flag) in PACKAGE_FILES {
+        let command = format!("\"{exe}\" {flag} \"%1\"");
+        let class_key = format!("Software\\Classes\\{class}");
+        let command_key = format!("{class_key}\\shell\\open\\command");
+        if hkcu_get_sz(&command_key, "").as_deref() == Some(command.as_str()) {
+            continue;
+        }
+        let _ = hkcu_set_sz(&format!("Software\\Classes\\{ext}"), "", class);
+        let _ = hkcu_set_sz(&class_key, "", name);
+        let _ = hkcu_set_sz(&format!("{class_key}\\DefaultIcon"), "", &format!("\"{exe}\",0"));
+        let _ = hkcu_set_sz(&command_key, "", &command);
     }
-    let _ = hkcu_set_sz("Software\\Classes\\.nekoplugin", "", "nekodrop.plugin");
-    let _ = hkcu_set_sz("Software\\Classes\\nekodrop.plugin", "", "nekodrop plugin");
-    let _ = hkcu_set_sz(
-        "Software\\Classes\\nekodrop.plugin\\DefaultIcon",
-        "",
-        &format!("\"{exe}\",0"),
-    );
-    let _ = hkcu_set_sz(
-        "Software\\Classes\\nekodrop.plugin\\shell\\open\\command",
-        "",
-        &command,
-    );
 }
 
 pub fn register_startup(exe: &str, on: bool) {
@@ -460,10 +456,13 @@ pub fn unregister_shell() {
     hkcu_delete_tree("Software\\Classes\\*\\shell\\nekodrop");
     hkcu_delete_tree("Software\\Classes\\Directory\\shell\\nekodrop");
     hkcu_delete_tree("Software\\Classes\\nekodrop");
-    hkcu_delete_tree("Software\\Classes\\nekodrop.plugin");
     hkcu_delete_tree(IDENTITY_KEY);
-    if hkcu_get_sz("Software\\Classes\\.nekoplugin", "").as_deref() == Some("nekodrop.plugin") {
-        hkcu_delete_tree("Software\\Classes\\.nekoplugin");
+    for (ext, class, ..) in PACKAGE_FILES {
+        hkcu_delete_tree(&format!("Software\\Classes\\{class}"));
+        let ext_key = format!("Software\\Classes\\{ext}");
+        if hkcu_get_sz(&ext_key, "").as_deref() == Some(class) {
+            hkcu_delete_tree(&ext_key);
+        }
     }
     hkcu_delete_tree("Software\\nekodrop");
     hkcu_delete_value(

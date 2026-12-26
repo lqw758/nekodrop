@@ -186,6 +186,7 @@ impl Group {
         hint: String,
         more: String,
         on: bool,
+        enabled: bool,
         mode: &str,
         id: usize,
         ctx: &mut Context<Ui>,
@@ -203,7 +204,7 @@ impl Group {
         let body = at(24., 0., 504., h)
             .shape(Part::Chip, 6.)
             .when(on, |d| d.bg(rgb(TINT)))
-            .when(!on, |d| d.hover(|s| s.bg(rgb(BG))))
+            .when(!on && enabled, |d| d.hover(|s| s.bg(rgb(BG))))
             .child(icon(
                 20.,
                 18.,
@@ -211,15 +212,19 @@ impl Group {
                 16.,
                 if on { TEAL } else { SUB },
             ))
-            .child(txt(40., 18., TEXT, title, 13., INK).when(on, strong))
+            .child(txt(40., 18., TEXT, title, 13., if enabled { INK } else { SUB }).when(on, strong))
             .child(note(40., 30., TEXT, detail, hint))
             .child(mode_picture::picture(
                 504. - 12. - mode_picture::WIDTH,
                 (main - picture) / 2.,
                 mode,
-            ))
+            ).when(!enabled, |d| d.opacity(0.45)))
             .when(extra > 0., |d| d.child(note(40., main, FULL, extra, more)));
-        self.append(h + 4., press(body, id, ctx, select));
+        if enabled {
+            self.append(h + 4., press(body, id, ctx, select));
+        } else {
+            self.append(h + 4., body);
+        }
     }
     pub fn place(self, root: Div, top: &mut f32) -> Div {
         let y = *top;

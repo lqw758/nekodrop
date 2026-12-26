@@ -125,18 +125,17 @@ pub(super) fn field_hint(key: &'static str) -> &'static str {
 }
 
 // Geometry tokens for the history list. The list is a fixed-stride stack of
-// absolutely positioned rows inside a fixed viewport; these values are the
+// absolutely positioned rows inside a scrolling viewport; these values are the
 // single source of truth for both rendering and the pure range math below.
-pub(crate) const HISTORY_VIEWPORT_TOP: f32 = 100.;
-pub(crate) const HISTORY_VIEWPORT_HEIGHT: f32 = 476.;
-pub(crate) const HISTORY_VIEWPORT_WIDTH: f32 = 520.;
+#[cfg(test)]
+const HISTORY_VIEWPORT_HEIGHT: f32 = 476.;
 pub(crate) const HISTORY_ROW_STRIDE: f32 = 64.;
 pub(crate) const HISTORY_ROW_TOP: f32 = 12.;
-pub(crate) const HISTORY_ROW_WIDTH: f32 = 488.;
+pub(crate) const HISTORY_ROW_WIDTH: f32 = forms::WIDTH - 32.;
 /// Top padding (12) plus bottom padding (8) around the last row.
 pub(crate) const HISTORY_CONTENT_PAD: f32 = 20.;
 pub(crate) const HISTORY_OVERSCAN: usize = 2;
-pub(crate) const HISTORY_SCROLLBAR_X: f32 = 513.;
+pub(crate) const HISTORY_SCROLLBAR_X: f32 = 546.;
 pub(crate) const HISTORY_SCROLLBAR_W: f32 = 5.;
 pub(crate) const HISTORY_THUMB_MIN: f32 = 28.;
 
@@ -162,11 +161,11 @@ pub(crate) fn history_content_height(count: usize) -> f32 {
 /// An empty list yields `(0, 0)`; any non-empty list yields a non-empty range
 /// with `start <= end <= count`. The renderer uses this exact function, so the
 /// tests exercise the arithmetic used on screen.
-pub(crate) fn history_visible_range(scroll_offset: f32, count: usize) -> (usize, usize) {
+pub(crate) fn history_range(scroll_offset: f32, count: usize, view: f32) -> (usize, usize) {
     if count == 0 {
         return (0, 0);
     }
-    let max_offset = (history_content_height(count) - HISTORY_VIEWPORT_HEIGHT).max(0.);
+    let max_offset = (history_content_height(count) - view).max(0.);
     let top = if scroll_offset.is_finite() {
         scroll_offset.clamp(0., max_offset)
     } else if scroll_offset > 0. {
@@ -177,13 +176,18 @@ pub(crate) fn history_visible_range(scroll_offset: f32, count: usize) -> (usize,
         0.
     };
     let first = (top / HISTORY_ROW_STRIDE).floor() as usize;
-    let last = ((top + HISTORY_VIEWPORT_HEIGHT) / HISTORY_ROW_STRIDE).ceil() as usize;
+    let last = ((top + view) / HISTORY_ROW_STRIDE).ceil() as usize;
     let start = first.saturating_sub(HISTORY_OVERSCAN).min(count);
     let end = last
         .saturating_add(HISTORY_OVERSCAN)
         .min(count)
         .max(start);
     (start, end)
+}
+
+#[cfg(test)]
+fn history_visible_range(scroll_offset: f32, count: usize) -> (usize, usize) {
+    history_range(scroll_offset, count, HISTORY_VIEWPORT_HEIGHT)
 }
 
 fn existing_items(record: &TransferRecord) -> Vec<String> {
@@ -505,15 +509,39 @@ impl Ui {
         let target=20.+widths[..self.tab].iter().sum::<f32>();
         let x=motion::slide(win,cx,"history-x",target,self.still);
         let width=motion::slide(win,cx,"history-width",widths[self.tab],self.still);
-        d=d.child(panel(16.,54.,total,32.,8.,CARD))
-            .child(at(x,58.,width,24.).shape(Part::Chip, 6.).bg(rgb(TINT)))
-            .child(self.field(28.+total,54.,476.-total,32.,field_hint("hist.search"),cx))
-            .child(at(0.,99.,520.,1.).bg(rgb(EDGE)));
+        // The window can be resized, so the list takes whatever height is left.
+        let height = f32::from(win.viewport_size().height);
+        let (top_inset, bottom_inset) = self.nav_vertical_insets(cx);
+        let bar = top_inset + 52.;
+        let list_top = bar + 42.;
+        let footer = height - bottom_inset - 44.;
+        let view = (footer - list_top).max(1.);
+        d = d
+            .child(click(
+                at(10., top_inset + 13., 30., 30.)
+                    .shape(Part::Chip, 7.)
+                    .hover(|s| s.bg(rgb(TINT)))
+                    .child(icon(15., 15., "\u{e72b}", 12., SUB)),
+                29,
+                cx,
+                |s, w, cx| {
+                    if let Some(parent) = s.nav.parent.clone() {
+                        w.defer(cx, move |w, cx| {
+                            let _ = parent.update(cx, |ui, cx| ui.navigate(None, w, cx));
+                        });
+                    }
+                },
+            ))
+            .child(at(48., top_inset + 12., 460., 32.).flex().items_center()
+                .child(strong(label(L::t("hist.heading"), 20., INK))));
+        d=d.child(panel(16.,bar,total,32.,8.,CARD))
+            .child(at(x,bar+4.,width,24.).shape(Part::Chip, 6.).bg(rgb(TINT)))
+            .child(self.field(28.+total,bar,forms::WIDTH-44.-total,32.,field_hint("hist.search"),cx));
         let mut filter_x=20.;
         for (i,t) in labels.into_iter().enumerate(){
             let w=widths[i];
             d = d.child(click(
-                at(filter_x, 58., w, 24.)
+                at(filter_x, bar + 4., w, 24.)
                     .shape(Part::Chip, 6.)
                     .when(self.tab == i, |s| {
                         s.font_weight(FontWeight::SEMIBOLD)
@@ -548,12 +576,12 @@ impl Ui {
             .relative()
             .w_full()
             .h(px(history_content_height(rows.len())));
-        // Virtualize: only rows intersecting the 476 px viewport (plus
+        // Virtualize: only rows intersecting the viewport (plus
         // overscan) are built. Each row keeps its absolute index and y, and
         // the container keeps the full content height, so click ids, action
         // targets, scroll clamping and the scrollbar stay unchanged.
         let scroll_offset = (-f32::from(self.scroll.offset().y)).max(0.);
-        let (first, last) = history_visible_range(scroll_offset, rows.len());
+        let (first, last) = history_range(scroll_offset, rows.len(), view);
         for i in first..last {
             list = list.child(self.row(
                 rows[i],
@@ -565,37 +593,25 @@ impl Ui {
             ))
         }
         let overflow = f32::from(self.scroll.max_offset().height);
-        let thumb = (HISTORY_VIEWPORT_HEIGHT * HISTORY_VIEWPORT_HEIGHT
-            / (HISTORY_VIEWPORT_HEIGHT + overflow))
-            .max(HISTORY_THUMB_MIN);
+        let thumb = (view * view / (view + overflow)).max(HISTORY_THUMB_MIN);
         d.child(
-            at(
-                0.,
-                HISTORY_VIEWPORT_TOP,
-                HISTORY_VIEWPORT_WIDTH,
-                HISTORY_VIEWPORT_HEIGHT,
-            )
+            at(0., list_top, forms::WIDTH, view)
                 .id("records")
                 .track_scroll(&self.scroll)
                 .overflow_y_scroll()
                 .when(rows.is_empty(), |s| {
                     // HistoryWindow.xaml:53 EmptyText Margin="0,48,0,0";
                     // windows.css .nd-history-empty margin-top:48px.
-                    s.child(center(260., 58., 480., L::t("hist.empty"), 12., SUB))
+                    s.child(center(forms::WIDTH / 2., 58., 480., L::t("hist.empty"), 12., SUB))
                 })
                 .child(list.on_scroll_wheel(cx.listener(Self::wheel))),
         )
         .child(self.scrollbar(HISTORY_SCROLLBAR_X, HISTORY_SCROLLBAR_W,
-            HISTORY_VIEWPORT_TOP, HISTORY_VIEWPORT_HEIGHT, thumb, cx))
-        .child(
-            at(0., 576., 520., 44.)
-                .bg(rgb(CARD))
-                .border_t_1()
-                .border_color(rgb(EDGE)),
-        )
+            list_top, view, thumb, cx))
+        .child(at(16., footer, HISTORY_ROW_WIDTH, 1.).bg(rgb(EDGE)))
         .child(txt(
             16.,
-            598.,
+            footer + 22.,
             400.,
             L::f("hist.count", &[&rows.len()]),
             12.,
@@ -605,7 +621,7 @@ impl Ui {
             let clear_label = L::t("hist.clear");
             let clear_w = 65f32.max(measure_text(cx, &clear_label, 12., FontWeight::NORMAL) + 4.);
             d.child(click(
-                txt(504. - clear_w, 598., clear_w, clear_label, 12., SUB),
+                txt(forms::WIDTH - 16. - clear_w, footer + 22., clear_w, clear_label, 12., SUB),
                 902,
                 cx,
                 |_s, w, cx| {

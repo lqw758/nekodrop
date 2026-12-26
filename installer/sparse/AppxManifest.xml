@@ -3,7 +3,8 @@
      a verb on the first level of the Explorer context menu, and for a place in
      the Share sheet (Explorer's "Share", other apps' share buttons). It carries no
      program files; its external location is the install folder, where
-     nekodrop-shell.dll and nekodrop.exe are. install.ps1 signs it with the
+     nekodrop-shell.dll, nekodrop.exe and the Assets\logo.png named below are
+     (the Share sheet looks for the icon there). install.ps1 signs it with the
      certificate made on this PC (Publisher must equal its subject); the client
      registers it for each user. -->
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
@@ -15,7 +16,7 @@
          xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
          IgnorableNamespaces="uap uap10 desktop4 desktop5 com rescap">
   <Identity Name="nekodrop.shell" ProcessorArchitecture="neutral"
-            Publisher="CN=nekodrop driver (signed on this PC)" Version="0.4.0.0" />
+            Publisher="CN=nekodrop driver (signed on this PC)" Version="0.5.0.0" />
   <Properties>
     <DisplayName>nekodrop</DisplayName>
     <PublisherDisplayName>nekodrop project</PublisherDisplayName>

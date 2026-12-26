@@ -449,7 +449,7 @@ impl Ui {
         self.open_tab(page, None, cx)
     }
     fn open_tab(&self, page: Page, tab: Option<usize>, cx: &mut App) {
-        let settings=match page {Settings=>Some(tab.unwrap_or(0)),Wifi=>Some(navigation::WIFI),_=>None};
+        let settings=match page {Settings=>Some(tab.unwrap_or(0)),Wifi=>Some(navigation::WIFI),History=>Some(navigation::HISTORY),_=>None};
         let page=if settings.is_some(){Main}else{page};
         if let Some(existing) = cx
             .windows()
@@ -495,8 +495,7 @@ impl Ui {
             ),
             Main => placement::panel_size(self.demo,settings.is_some(),child.nav.hidden),
             Settings => unreachable!(),
-            History => (520., 620.),
-            Wifi => unreachable!(),
+            History | Wifi => unreachable!(),
             Send => (440., 650.),
         };
         let (target, scale, edge) = placement::target(w, h, page == Main);
@@ -536,7 +535,7 @@ impl Ui {
                 win.set_window_title(&if child.demo {
                     L::t("demo.windowTitle")
                 } else {
-                    "NekoDrop GPUI".to_owned()
+                    "nekodrop".to_owned()
                 });
                 #[cfg(test)]
                 if let Ok(title)=std::env::var("NEKODROP_QA_TITLE"){win.set_window_title(&title);}
@@ -550,7 +549,7 @@ impl Ui {
                     child.edit.init(cx,String::new());
                     child.prefs = Default::default();
                     if let Some(i)=settings{
-                        if i==navigation::WIFI{child.begin_wireless(cx)}else{child.begin_editor(i,cx)}
+                        if i==navigation::WIFI{child.begin_wireless(cx)}else if i==navigation::HISTORY{child.begin_history(cx)}else{child.begin_editor(i,cx)}
                     }
                     child.watch(cx);
                     child
@@ -581,6 +580,12 @@ impl Render for Ui {
             let root=div().size_full().relative().font_family(ui_face()).text_color(rgb(INK))
                 .children(parts::window_art(f32::from(w.viewport_size().width),f32::from(w.viewport_size().height)));
             return self.wireless(root,w,cx);
+        }
+        if self.page==History {
+            let root=div().size_full().relative().font_family(ui_face()).text_color(rgb(INK))
+                .children(parts::window_art(f32::from(w.viewport_size().width),f32::from(w.viewport_size().height)));
+            let view=self.history(root,w,cx);
+            return self.track_thumb(view,cx)
         }
         if self.page==Settings{
             let root=div().size_full().relative().font_family(ui_face()).text_color(rgb(INK))
@@ -633,9 +638,7 @@ impl Render for Ui {
         let height = f32::from(size.height);
         let (glyph, title): (&'static str, String) = match self.page {
             Main => ("\u{e93c}", "nekodrop".into()),
-            History => ("\u{e81c}", L::t("hist.heading")),
-            Settings => ("\u{e713}", L::t("set.heading")),
-            Wifi => ("\u{e701}", "Wi-Fi".into()),
+            History | Settings | Wifi => unreachable!(),
             Send => ("\u{e93c}", L::t("send.title")),
         };
         let mac=skin::mac() && matches!(self.page,Main|Settings);
@@ -702,9 +705,7 @@ impl Render for Ui {
         let content = match self.page {
             Main => self.workspace(root,width,height,w,cx),
             Send => self.main_view(root, 440., height, w, cx),
-            History => self.history(root, w, cx),
-            Settings => unreachable!(),
-            Wifi => unreachable!(),
+            History | Settings | Wifi => unreachable!(),
         };
         let content = if self.page == Main {
             let content=self.status_button(content,height,cx);
@@ -739,12 +740,49 @@ impl Render for Ui {
     }
 }
 fn send_args(args:&[String])->(bool,Vec<String>){
+    // A package to install is never a file to send.
+    if package_arg(args).is_some() { return (false, Vec::new()) }
     let pos=args.iter().position(|arg|arg=="--send");
     let files=args.iter().skip(pos.map_or(0,|i|i+1))
         .filter(|arg|!arg.starts_with("--") && (std::path::Path::new(arg).exists()
             || nekodrop_core::history::TransferHistory::is_web_url(arg)))
         .cloned().collect();
     (pos.is_some(),files)
+}
+/// The file Explorer opened with nekodrop: `--install-plugin <path>`, which
+/// 3.6 and older registered for .nekoplugin, or `--install-theme <path>`.
+fn package_arg(args:&[String])->Option<(&'static str,String)>{
+    let i=args.iter().position(|arg|matches!(arg.as_str(),"--install-plugin"|"--install-theme"))?;
+    let path=args.get(i+1).filter(|p|!p.starts_with("--"))?;
+    let name=path.to_ascii_lowercase();
+    let kind=if name.ends_with(".nekotheme")||name.ends_with(".nekotheme.json"){"theme_file"}
+        else if name.ends_with(".nekoexp"){"experiment_file"}
+        else if name.ends_with(".nekoplugin")||name.ends_with(".zip"){"install_plugin_file"}
+        else{return None};
+    Some((kind,path.clone()))
+}
+#[cfg(test)]
+mod launch_tests {
+    use super::{package_arg, send_args};
+    fn args(v:&[&str])->Vec<String>{v.iter().map(|s|s.to_string()).collect()}
+    #[::core::prelude::v1::test]
+    fn an_opened_package_is_installed_and_never_sent() {
+        let dir=tempfile::tempdir().unwrap();
+        for (flag,name,kind) in [("--install-plugin","A b.NekoPlugin","install_plugin_file"),
+            ("--install-plugin","t.nekotheme","theme_file"),("--install-theme","t.nekotheme","theme_file"),
+            ("--install-plugin","x.nekoexp","experiment_file")] {
+            let path=dir.path().join(name);
+            std::fs::write(&path,b"x").unwrap();
+            let path=path.to_string_lossy().into_owned();
+            let v=args(&[flag,&path]);
+            assert_eq!(package_arg(&v),Some((kind,path.clone())));
+            assert_eq!(send_args(&v),(false,vec![]));
+            // Sending the same file from the Explorer menu still works.
+            assert_eq!(send_args(&args(&["--send",&path])),(true,vec![path]));
+        }
+        assert_eq!(package_arg(&args(&["--install-plugin"])),None);
+        assert_eq!(package_arg(&args(&["--install-plugin","setup.exe"])),None);
+    }
 }
 fn main() {
     let mut launch = std::env::args().skip(1).collect::<Vec<_>>();
@@ -762,7 +800,8 @@ fn main() {
     if launch.is_empty() {
         launch.extend(nekodrop_win_shell::shell_reg::shared_files())
     }
-    let from_toast = launch.iter().any(|a| a.starts_with("nekodrop:"));
+    let package = package_arg(&launch).is_some();
+    let from_toast = package || launch.iter().any(|a| a.starts_with("nekodrop:"));
     let background = from_toast || launch.iter().any(|a| a == "--background");
     let mut args = vec![String::from("nekodrop")];
     args.extend(launch);

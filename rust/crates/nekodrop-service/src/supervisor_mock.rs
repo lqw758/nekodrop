@@ -281,9 +281,12 @@ impl HardwareBackend for MockHardwareBackend {
         m.generation = g;
         Ok(())
     }
-    fn awdl(&self, _: i32, _: bool, _: bool, _: bool, no_rotation: bool, _: u64) -> Result<()> {
+    fn awdl(&self, _: i32, _: bool, _: bool, _: bool, no_rotation: bool, no_ldpc: bool, _: u64) -> Result<()> {
         if no_rotation {
             self.record("awdld -R");
+        }
+        if no_ldpc {
+            self.record("awdld -L");
         }
         self.record("awdld");
         self.state().awdl = true;
@@ -649,6 +652,21 @@ fn width_reaches_on_demand_launch_and_auto_restores_default() {
     set(0);
     s.tick(t + sec(2));
     assert_eq!(width_arg(), "40");
+}
+
+#[test]
+fn only_a_chip_without_ldpc_tells_awdld_so() {
+    for (chip, wants) in [(ChipKind::Rtl8821, true), (ChipKind::Rtl8852, false)] {
+        let (s, h, t) = setup(ServiceConfig::default(), chip);
+        s.boot();
+        s.tick(t);
+        s.dispatch(1, &json!({"do":"wake"}), t);
+        s.tick(t);
+        h.line("ready on channel 149");
+        s.tick(t + sec(1));
+        assert!(h.state().ops.iter().any(|op| op == "awdld"), "{chip:?}");
+        assert_eq!(h.state().ops.iter().any(|op| op == "awdld -L"), wants, "{chip:?}");
+    }
 }
 
 #[cfg_attr(test, test)]
@@ -1232,7 +1250,7 @@ fn control_contract() {
     let snapshot = s.snapshot();
     assert_eq!(snapshot["channelWidth"], 0);
     assert_eq!(snapshot["supportedWidths"], json!([20, 40, 80]));
-    let expected="event radio mode modeChanging stationRetained effectiveMode channel country fastUnlock coexPlan pinChannel supportedWidths channelWidth highThroughput dataPlaneAccel stationWifi6 radioSaved radioTrial supportedOptions keepWindowsMac keepBleBeaconDuringTransfer quickReleaseOnDemand idleSeconds card hardwareId manualCard manualModel wifi wifiCategory stationTapId detail deaf ssid scanning wifiError concurrentFallback networks known";
+    let expected="event radio mode modeChanging stationRetained effectiveMode channel country fastUnlock coexPlan pinChannel supportedWidths channelWidth highThroughput dataPlaneAccel stationWifi6 radioSaved radioTrial supportedOptions keepWindowsMac keepBleBeaconDuringTransfer quickReleaseOnDemand idleSeconds card hardwareId manualCard manualModel wifi wifiCategory stationTapId detail deaf ssid scanning wifiError concurrentFallback concurrentSupported networks known";
     assert_eq!(snapshot["keepBleBeaconDuringTransfer"], false);
     assert_eq!(
         snapshot.as_object().unwrap().len(),
@@ -1663,7 +1681,7 @@ impl HardwareBackend for MultiQcaHardwareBackend {
         s.radio_alive = true;
         Ok(())
     }
-    fn awdl(&self, _: i32, _: bool, _: bool, _: bool, _: bool, _: u64) -> Result<()> {
+    fn awdl(&self, _: i32, _: bool, _: bool, _: bool, _: bool, _: bool, _: u64) -> Result<()> {
         Ok(())
     }
     fn stop(&self, _: ChipTraits, _: bool) -> bool {

@@ -135,7 +135,11 @@ impl Ui {
             let key = format!("mode.{mode}");
             let on = i == selected;
             let mut hint = L::t(&format!("{key}.hint"));
-            if mode == "concurrent" {
+            // The mode in use stays readable; it says what runs instead.
+            let enabled = on || mode_picture::selectable(frame, mode);
+            if !enabled {
+                hint = L::t("mode.concurrent.unsupported");
+            } else if mode == "concurrent" && mode_picture::selectable(frame, mode) {
                 hint = format!("{} · {hint}", L::t("mode.recommended"));
             }
             let more = match mode {
@@ -149,6 +153,7 @@ impl Ui {
                 hint,
                 more,
                 on,
+                enabled,
                 mode,
                 83100 + i,
                 cx,

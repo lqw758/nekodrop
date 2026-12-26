@@ -1037,61 +1037,71 @@ impl Ui {
             let extra = if shown == 0 {
                 0.
             } else {
-                20. * shown as f32 - 18.
+                20. * shown as f32 - 6.
             };
             send_extra = extra;
-            let hy = if shown == 0 { 77. } else { 66. };
+            let hy = if shown == 0 { 77. } else { 72. };
+            // Right-aligned to the remove buttons below; the labels set the widths.
+            let link = |text: &str| pages::measure_text(cx, text, 12., FontWeight::NORMAL).ceil() + 2.;
+            let (paste, clear) = (L::t("main.paste"), L::t("main.clear"));
+            let (paste_w, clear_w) = (link(&paste), link(&clear));
+            let clear_x = 412. - clear_w;
+            let paste_x = clear_x - 16. - paste_w;
+            let title_max = paste_x - 53. - 78.;
+            let title = if shown == 0 {
+                wireless::fit(win, &self.payload(), title_max, 13., FontWeight::SEMIBOLD)
+            } else {
+                L::t("main.files")
+            };
+            let title_w = pages::measure_text(cx, &title, 13., FontWeight::SEMIBOLD).ceil().min(title_max) + 2.;
+            let count_x = 53. + title_w + 8.;
             root = root
                 .child(panel(16., 54., 408., 46. + extra, 8., CARD))
                 .child(icon(36., hy, "\u{e7c3}", 14., TEAL))
                 .child(strong(txt(
                     53.,
                     hy,
-                    172.,
-                    if shown == 0 {
-                        wireless::fit(win, &self.payload(), 172., 13., FontWeight::SEMIBOLD)
-                    } else {
-                        L::t("main.files")
-                    },
+                    title_w,
+                    title,
                     13.,
                     INK,
                 )))
                 .child(
-                    at(247., hy - 9.5, 22., 19.)
+                    at(count_x, hy - 9.5, 22., 19.)
                         .rounded_full()
                         .bg(rgb(TINT))
                         .child(center(11., 9., 22., total.to_string(), 11., TEAL)),
                 )
                 .child(click(
-                    txt(278., hy, 66., L::t("main.paste"), 12., SUB),
+                    txt(paste_x, hy, paste_w, paste, 12., SUB),
                     905,
                     cx,
                     |s, _, _| s.paste(),
                 ))
                 .child(click(
-                    txt(349., hy, 72., L::t("main.clear"), 12., SUB),
+                    txt(clear_x, hy, clear_w, clear, 12., SUB),
                     906,
                     cx,
                     |s, _, _| s.dispatch(live::Action::Clear),
                 ));
             if total > shown {
                 root = root.child(txt(
-                    232.,
+                    count_x + 28.,
                     hy,
-                    58.,
+                    40.,
                     format!("+{}", total - shown),
                     11.,
                     SUB,
                 ));
             }
             for (i, (name, path)) in files.into_iter().take(shown).enumerate() {
-                let cy = 88. + 20. * i as f32;
+                let cy = 96. + 20. * i as f32;
                 let fit = wireless::fit(win, &name, 354., 12., FontWeight::NORMAL);
                 let file = path.clone();
                 root = root
                     .child(txt(30., cy, 356., fit, 12., INK))
                     .child(click(
-                        at(396., cy - 10., 20., 20.)
+                        at(397., cy - 10., 20., 20.)
                             .child(icon(10., 10., "\u{e711}", 9., SUB)),
                         990 + i,
                         cx,
@@ -1426,7 +1436,7 @@ impl Ui {
                 txt(width-140.,recent_top+16.,128.,L::t("main.allHistory"),12.,TEAL).justify_end(),
                 16,
                 cx,
-                |s, _, cx| s.open(History, cx),
+                |s, w, cx| s.navigate(Some(navigation::HISTORY), w, cx),
             ));
         let x=motion::slide(win,cx,"recent-selection",tab_w*self.tab as f32,self.still);
         body=body.child(at(16.+x,recent_top+4.,tab_w,24.).shape(Part::Chip, 6.).bg(rgb(TINT)));

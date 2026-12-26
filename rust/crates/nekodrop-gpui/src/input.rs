@@ -116,6 +116,8 @@ impl Ui {
                 MouseButton::Left,
                 cx.listener(move |s, _, win, cx| {
                     win.focus(&f);
+                    #[cfg(windows)]
+                    touch::text_focused();
                     let end = s.edit.text.encode_utf16().count();
                     s.edit.selection = 0..end;
                     cx.notify()
@@ -371,6 +373,8 @@ impl Render for Edit {
                 MouseButton::Left,
                 cx.listener(move |s, e: &MouseDownEvent, w, cx| {
                     w.focus(&f);
+                    #[cfg(windows)]
+                    touch::text_focused();
                     if let (Some((origin,_)), Some(lines)) = (s.multiline, &hit) {
                         let y = f32::from(e.position.y-origin.y)-7.;
                         let i = (first+(y.max(0.)/18.) as usize).min(lines.len()-1);

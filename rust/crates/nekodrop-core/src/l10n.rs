@@ -352,7 +352,7 @@ mod tests {
     fn l10n_self_test_and_formatting() {
         let (langs, count) = L::self_test().expect("all 10 locales valid");
         assert_eq!(langs, 10);
-        assert_eq!(count, 1110);
+        assert_eq!(count, 1111);
         assert_eq!(L::t_for("en", "set.media.split"), "Mixed");
         assert_eq!(L::t_for("zh", "set.media.split"), "混合");
         assert_eq!(L::t_for("en", "send.unconfirmed"),
@@ -362,7 +362,7 @@ mod tests {
         assert_eq!(L::t_for("zh", "perm.ancs"), "读取 iPhone 通知（ANCS）");
         assert_eq!(L::t_for("zh", "set.tab.race"), "竞速");
         assert_eq!(L::t_for("ja", "set.tab.race"), "レース");
-        assert_eq!(L::t_for("th", "set.tab.appleid"), "บัญชี\u{2009}");
+        assert_eq!(L::t_for("th", "set.tab.appleid"), "บัญชี Apple");
         assert_eq!(L::t_for("th", "accept"), "รับ");
         assert_eq!(L::t_for("zh", "set.tab.mcp"), "AI 助手");
         assert_eq!(L::t_for("ja", "mcp.copy"), "コピー");

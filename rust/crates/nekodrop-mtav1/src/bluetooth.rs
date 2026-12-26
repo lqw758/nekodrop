@@ -11,7 +11,7 @@ use crate::crypto::{
     generate_random_psk, generate_random_ssid, sender_id, BleSecurity, DeviceInfo, P2pInfo,
     CATSHARE_COMPAT_VERSION, CHAR_P2P_UUID,
 };
-use crate::offer_resend::{deliver, OfferResend};
+use crate::offer_resend::{deliver, OfferResend, NEVER_JOINED};
 use crate::protocol::{
     is_v2_adv_service_data, parse_service_data_16, MtaV1Accumulator, MtaV1Sighting, RawBleFrame,
     UUID_CHAR_9896_U128, UUID_CHAR_9897_U128, UUID_CHAR_9954_U128, UUID_SVC_9955_U128,
@@ -1247,7 +1247,7 @@ fn run_send_job(
     // A phone may only remember our id on first contact. Offer the same group
     // again until it joins, then let go of Bluetooth.
     let joined = Arc::new(AtomicBool::new(false));
-    deliver(
+    let outcome = deliver(
         &server,
         &cancel,
         Duration::from_secs(120),
@@ -1256,7 +1256,11 @@ fn run_send_job(
         || ap.phone_joined(),
         gatt_session,
         |gatt, attempt| gatt.offer_again(offer.clone(), attempt, &joined),
-    )
+    );
+    if matches!(&outcome, SendOutcome::Failed(why) if why == NEVER_JOINED) {
+        *stage = "join";
+    }
+    outcome
 }
 
 fn emit_peer(

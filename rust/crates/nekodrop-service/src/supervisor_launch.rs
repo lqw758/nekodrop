@@ -304,7 +304,7 @@ impl Supervisor {
         Ok(())
     }
     pub(super) fn start_awdl(&self) -> Result<()> {
-        let (ch, he, single, stable, no_rotation, g) = {
+        let (ch, he, single, stable, no_rotation, no_ldpc, g) = {
             let s = self.lock();
             // A concurrent BE200 or BE201 listener cannot change its MAC without a firmware restart.
             // A WCN7850 radio in dedicated mode skips periodic MAC rotation so long-running sessions
@@ -321,10 +321,11 @@ impl Supervisor {
                 s.traits().single_stream,
                 s.config.stable_awdl_address,
                 no_rotation,
+                s.traits().no_rx_ldpc,
                 s.rt.generation,
             )
         };
-        self.hw.awdl(ch, he, single, stable, no_rotation, g)
+        self.hw.awdl(ch, he, single, stable, no_rotation, no_ldpc, g)
     }
     pub(super) fn switch(&self, epoch: u64, resume: bool, now: Instant) {
         let (id, traits, version, attached) = {

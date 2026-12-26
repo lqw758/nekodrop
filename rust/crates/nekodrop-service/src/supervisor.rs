@@ -143,6 +143,7 @@ pub trait HardwareBackend: Send + Sync {
         single: bool,
         stable: bool,
         no_rotation: bool,
+        no_ldpc: bool,
         generation: u64,
     ) -> Result<()>;
     fn stop(&self, traits: ChipTraits, awdl_only: bool) -> bool;
@@ -642,6 +643,7 @@ impl SupervisorInner {
             "scanning": self.scanning,
             "wifiError": self.wifi_error,
             "concurrentFallback": self.concurrent_fallback,
+            "concurrentSupported": self.active_profile.is_none() || self.caps.supports_concurrent_wifi,
             "networks": self.networks(),
             "known": known,
         })

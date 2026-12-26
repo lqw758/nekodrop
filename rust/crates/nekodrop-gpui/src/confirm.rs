@@ -17,10 +17,10 @@ const BODY_GAP: f32 = 17.;
 const MIN_H: f32 = 180.;
 const MAX_H: f32 = 480.;
 
-type OnOk = Box<dyn FnOnce(&mut Ui, &mut Context<Ui>)>;
+type OnOk = Box<dyn FnOnce(&mut App)>;
 
 struct Confirm {
-    parent: WeakEntity<Ui>,
+    standalone: bool,
     text: String,
     primary: String,
     on_ok: Option<OnOk>,
@@ -55,14 +55,51 @@ pub fn open(
     primary_label: impl Into<String>,
     on_ok: impl FnOnce(&mut Ui, &mut Context<Ui>) + 'static,
 ) {
-    let text = thai::wrap(cx, text.into(), BODY_W, 13.);
-    let primary = primary_label.into();
-    let height = height_for(cx, &text) as i32;
     let parent = cx.weak_entity();
-    let handle = placement::handle(owner);
-    let bounds = owner.bounds();
+    show(
+        cx,
+        Some((placement::handle(owner), owner.bounds())),
+        text.into(),
+        primary_label.into(),
+        Box::new(move |cx| {
+            let _ = parent.update(cx, on_ok);
+        }),
+    );
+}
+
+/// The same question asked from the tray, where no window of ours is open:
+/// centred on the screen with the pointer. Asking again replaces the first one.
+pub fn ask(
+    cx: &mut App,
+    text: impl Into<String>,
+    primary_label: impl Into<String>,
+    on_ok: impl FnOnce(&mut App) + 'static,
+) {
+    let asked = cx.windows().iter().filter_map(|h| h.downcast::<Confirm>())
+        .filter(|h| h.read(cx).is_ok_and(|c| c.standalone)).collect::<Vec<_>>();
+    for old in asked {
+        let _ = old.update(cx, |c, w, _| c.cancel(w));
+    }
+    show(cx, None, text.into(), primary_label.into(), Box::new(on_ok));
+    cx.activate(true);
+}
+
+fn show(
+    cx: &mut App,
+    owner: Option<(isize, Bounds<Pixels>)>,
+    text: String,
+    primary: String,
+    on_ok: OnOk,
+) {
+    let text = thai::wrap(cx, text, BODY_W, 13.);
+    let height = height_for(cx, &text) as i32;
+    let handle = owner.map_or(0, |(handle, _)| handle);
     let sz = size(px(WIDTH), px(height as f32));
-    let pos = Bounds::new(bounds.center() - point(sz.width / 2., sz.height / 2.), sz);
+    let screen = placement::target(WIDTH, height as f32, false).0;
+    let pos = match owner {
+        Some((_, bounds)) => Bounds::new(bounds.center() - point(sz.width / 2., sz.height / 2.), sz),
+        None => Bounds::centered(None, sz, cx),
+    };
     let result = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(pos)),
@@ -73,7 +110,9 @@ pub fn open(
             ..Default::default()
         },
         move |win, cx| {
-            if let Some(rect) = chrome::owned_dialog_rect(handle, WIDTH as i32, height) {
+            if handle == 0 {
+                placement::place(win, screen);
+            } else if let Some(rect) = chrome::owned_dialog_rect(handle, WIDTH as i32, height) {
                 placement::place(win, rect);
             }
             placement::install_caption(win, false, false);
@@ -88,10 +127,10 @@ pub fn open(
                 })
                 .detach();
                 Confirm {
-                    parent,
+                    standalone: handle == 0,
                     text,
                     primary,
-                    on_ok: Some(Box::new(on_ok)),
+                    on_ok: Some(on_ok),
                     focus,
                     done: false,
                 }
@@ -114,7 +153,7 @@ impl Confirm {
             return;
         };
         w.remove_window();
-        let _ = self.parent.update(cx, |ui, cx| on_ok(ui, cx));
+        on_ok(cx);
     }
 
     fn cancel(&mut self, w: &mut Window) {
