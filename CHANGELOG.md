@@ -6,7 +6,7 @@
 
 ---
 
-## v3.6.11 (Preview / 预览版)
+## v3.7.0 (Preview / 预览版)
 
 这一版主要按 [@loikuan](https://github.com/loikuan) 在 #771 里的逐条反馈修改，感谢这么细的整理。
 
