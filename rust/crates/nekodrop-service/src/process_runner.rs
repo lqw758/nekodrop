@@ -143,6 +143,10 @@ fn read_host_boot_identity() -> (String, u32, i64) {
         .as_millis() as i128;
     let dotnet_now_ms = DOTNET_UNIX_EPOCH_OFFSET_SECS * 1000 + now_unix_ms;
     let boot_seconds = ((dotnet_now_ms - i128::from(tick_ms)) / 1000) as i64;
+    // Wall clock and tick count are sampled separately, so their quotient can
+    // jitter by one second across service restarts in the same Windows boot.
+    // A minute bucket is deterministic for this boot timestamp and absorbs it.
+    let boot_seconds = ((boot_seconds + 30).div_euclid(60)) * 60;
     (guid, serial, boot_seconds)
 }
 
@@ -152,7 +156,8 @@ fn read_host_boot_identity() -> (String, u32, i64) {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs() as i128;
-    let boot_seconds = (DOTNET_UNIX_EPOCH_OFFSET_SECS + now_unix_secs) as i64;
+    let boot_seconds = (((DOTNET_UNIX_EPOCH_OFFSET_SECS + now_unix_secs) as i64 + 30)
+        .div_euclid(60)) * 60;
     (String::new(), 0, boot_seconds)
 }
 

@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 const PRE_NRPA_ROTATE: Duration = Duration::from_secs(14 * 60);
 const START_WAIT: Duration = Duration::from_secs(5);
 const START_TRIES: u32 = 3;
-const GAP: Duration = Duration::from_millis(2500);
+pub const GAP: Duration = Duration::from_millis(2500);
 const TICK: Duration = Duration::from_millis(500);
 
 enum Cmd {

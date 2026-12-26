@@ -95,6 +95,17 @@ impl Instances {
         }
         let records = response_records(p);
         if records.is_empty() { return false; }
+        let summary = log::log_enabled!(log::Level::Debug).then(|| {
+            records.iter().map(|(name, typ, ttl, value)| {
+                let v = match value {
+                    Value::Ptr(s) => format!("PTR {s}"),
+                    Value::Srv(h, p) => format!("SRV {h}:{p}"),
+                    Value::Flags(b) => format!("TXT {b:#x}"),
+                    Value::Aaaa(a) => format!("AAAA {a}"),
+                };
+                format!("{name} t{typ} ttl{ttl} {v}")
+            }).collect::<Vec<_>>().join(" | ")
+        });
         self.expire(now);
         let mut buf = self.last_packet.take().map(|(_, _, b)| b).unwrap_or_default();
         buf.clear();
@@ -148,6 +159,11 @@ impl Instances {
                 _ => continue,
             }
             relevant = true;
+        }
+        if !relevant {
+            if let Some(s) = &summary {
+                log::debug!("mdns: irrelevant response: {s}");
+            }
         }
         relevant
     }

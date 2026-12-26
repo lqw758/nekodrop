@@ -152,6 +152,20 @@ public static class Card
     /// </summary>
     public static bool SwitchRealtekCdMode()
     {
+        // After a reboot the modified NekoDrop WinUSB package may already
+        // own 0bda:1a2b, so there is no optical-volume handle to eject. Send
+        // the same StandardEject CBW over its bulk pipes instead.
+        var cdInstance = RealtekCdInstance();
+        if (cdInstance is not null && EjectRealtekWinUsb(cdInstance))
+        {
+            var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(10);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (Find() is not null) return true;
+                Thread.Sleep(250);
+            }
+            return Find() is not null;
+        }
         foreach (var drive in DriveInfo.GetDrives())
         {
             if (drive.DriveType != DriveType.CDRom) continue;
@@ -167,6 +181,74 @@ public static class Card
             return Find() is not null;
         }
         return false;
+    }
+
+    static string? RealtekCdInstance()
+    {
+        var set = SetupDiGetClassDevsW(IntPtr.Zero, "USB", IntPtr.Zero, DIGCF_PRESENT | DIGCF_ALLCLASSES);
+        if (set == new IntPtr(-1)) return null;
+        try
+        {
+            var data = new SP_DEVINFO_DATA { cbSize = (uint)Marshal.SizeOf<SP_DEVINFO_DATA>() };
+            for (uint i = 0; SetupDiEnumDeviceInfo(set, i, ref data); i++)
+            {
+                var id = InstanceId(set, ref data);
+                if (id.StartsWith("USB\\VID_0BDA&PID_1A2B", StringComparison.OrdinalIgnoreCase)) return id;
+            }
+        }
+        finally { SetupDiDestroyDeviceInfoList(set); }
+        return null;
+    }
+
+    /// <summary>usb_modeswitch StandardEject for the already-bound 0bda:1a2b WinUSB node.</summary>
+    static bool EjectRealtekWinUsb(string instance)
+    {
+        var guid = new Guid("a5dcbf10-6530-11d2-901f-00c04fb951ed"); // GUID_DEVINTERFACE_USB_DEVICE
+        if (CM_Get_Device_Interface_List_SizeW(out var length, ref guid, instance, 0) != 0 || length <= 1) return false;
+        var path = new StringBuilder((int)length);
+        if (CM_Get_Device_Interface_ListW(ref guid, instance, path, length, 0) != 0) return false;
+        var text = path.ToString();
+        var end = text.IndexOf('\0');
+        if (end == 0) return false;
+        if (end > 0) text = text[..end];
+        var handle = CreateFileW(text, 0xC0000000, 0x3, IntPtr.Zero, 3, 0x80, IntPtr.Zero);
+        if (handle == new IntPtr(-1)) return false;
+        if (!WinUsb_Initialize(handle, out var winusb))
+        {
+            CloseHandle(handle);
+            return false;
+        }
+        try
+        {
+            const byte outPipe = 0x05, inPipe = 0x84;
+            uint timeout = 2000;
+            WinUsb_SetPipePolicy(winusb, outPipe, 3, sizeof(uint), ref timeout);
+            WinUsb_SetPipePolicy(winusb, inPipe, 3, sizeof(uint), ref timeout);
+            var cbw = StartStopEjectCbw(0x88512a2b);
+            if (!WinUsb_WritePipe(winusb, outPipe, cbw, (uint)cbw.Length, out var sent, IntPtr.Zero) || sent != (uint)cbw.Length)
+                return false;
+            var csw = new byte[13];
+            if (!WinUsb_ReadPipe(winusb, inPipe, csw, (uint)csw.Length, out var got, IntPtr.Zero) || got != (uint)csw.Length)
+                return false;
+            return BitConverter.ToUInt32(csw, 0) == 0x53425355 && csw[12] == 0;
+        }
+        finally
+        {
+            WinUsb_Free(winusb);
+            CloseHandle(handle);
+        }
+    }
+
+    static byte[] StartStopEjectCbw(uint tag)
+    {
+        var cbw = new byte[31];
+        BitConverter.GetBytes(0x43425355u).CopyTo(cbw, 0); // USBC
+        BitConverter.GetBytes(tag).CopyTo(cbw, 4);
+        cbw[12] = 0;    // host to device
+        cbw[14] = 6;    // CDB length
+        cbw[15] = 0x1b; // START STOP UNIT
+        cbw[19] = 0x02; // LoEj=1, Start=0: eject
+        return cbw;
     }
 
     static IntPtr OpenVolume(string letter, uint access)
@@ -452,6 +534,10 @@ public static class Card
     static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
     [DllImport("cfgmgr32.dll")]
     static extern uint CM_Get_DevNode_Status(out uint status, out uint problem, uint devInst, uint flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+    static extern uint CM_Get_Device_Interface_List_SizeW(out uint length, ref Guid classGuid, string deviceId, uint flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)]
+    static extern uint CM_Get_Device_Interface_ListW(ref Guid classGuid, string deviceId, StringBuilder buffer, uint length, uint flags);
     [DllImport("newdev.dll", CharSet = CharSet.Unicode, SetLastError = true)]
     static extern bool UpdateDriverForPlugAndPlayDevicesW(IntPtr hwnd, string hardwareId, string infPath,
         uint flags, out bool reboot);
@@ -462,4 +548,15 @@ public static class Card
     static extern bool DeviceIoControl(IntPtr h, uint code, byte[]? inBuf, uint inSize, byte[]? outBuf, uint outSize, out uint returned, IntPtr ov);
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool CloseHandle(IntPtr h);
+
+    [DllImport("winusb.dll", SetLastError = true)]
+    static extern bool WinUsb_Initialize(IntPtr device, out IntPtr winusb);
+    [DllImport("winusb.dll", SetLastError = true)]
+    static extern bool WinUsb_Free(IntPtr winusb);
+    [DllImport("winusb.dll", SetLastError = true)]
+    static extern bool WinUsb_SetPipePolicy(IntPtr winusb, byte pipe, uint policy, uint length, ref uint value);
+    [DllImport("winusb.dll", SetLastError = true)]
+    static extern bool WinUsb_WritePipe(IntPtr winusb, byte pipe, byte[] buffer, uint length, out uint sent, IntPtr overlapped);
+    [DllImport("winusb.dll", SetLastError = true)]
+    static extern bool WinUsb_ReadPipe(IntPtr winusb, byte pipe, byte[] buffer, uint length, out uint got, IntPtr overlapped);
 }

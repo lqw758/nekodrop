@@ -31,7 +31,7 @@ $WinUsbSettings = @{
   CertFile     = $DriverSettings.CertFile
   # 'vendor:device' USB IDs the radio drives (TP-Link RTL8832CU, C8852C die;
   # Realtek RTL8821CU, Jaguar2 C8821C whose Wi-Fi function is interface MI_02).
-  UsbIds       = @('2357:0150', '0BDA:C820', '0BDA:C811')
+  UsbIds       = @('2357:0150', '0BDA:C820', '0BDA:C811', '0BDA:B851')
   TrustStores  = $DriverSettings.TrustStores
 }
 
@@ -75,7 +75,7 @@ function Get-WinUsbCard {
   # bind that interface, never the USB composite parent or its Bluetooth sibling.
   $pattern = '^USB\\(?:' + (($WinUsbSettings.UsbIds | ForEach-Object {
                 $v, $d = $_ -split ':'
-                if ($v -eq '0BDA' -and $d -eq 'C820') { "VID_$v&PID_$d&MI_02" } else { "VID_$v&PID_$d" }
+                if ($v -eq '0BDA' -and $d -in 'C820','B851') { "VID_$v&PID_$d&MI_02" } else { "VID_$v&PID_$d" }
               }) -join '|') + ')(?=&|\\|$)'
   Get-PnpDevice -PresentOnly |
     Where-Object { $_.InstanceId -match $pattern } |

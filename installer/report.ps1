@@ -122,6 +122,8 @@ $WifiChips = @{
   '0BDA:C820' = @('supported-rtl-usb', 'Realtek RTL8821CU (USB, experimental)')
   # Realtek RTL8811CU (USB 0BDA:C811, single Wi-Fi interface, the same Jaguar2 C8821C).
   '0BDA:C811' = @('supported-rtl-usb', 'Realtek RTL8811CU (USB, experimental)')
+  # Realtek RTL8851BU (USB 0BDA:B851, MI_02 WLAN, native AX 1SS Kestrel path).
+  '0BDA:B851' = @('supported-rtl-usb', 'Realtek RTL8851BU (USB, experimental)')
 }
 # kind -> what the report says, and a hint for the reader (may be empty).
 $WifiKinds = @{
@@ -174,7 +176,7 @@ function Classify-WifiCard([string]$InstanceId, [string]$FriendlyName = '') {
     # and any other interface must not be classified as the Wi-Fi card.
     $usbFunction = ''
     if ($id -match '&MI_([0-9A-F]{2})(?=&|\\|$)') { $usbFunction = $Matches[1] }
-    $wifiFunction = -not ($key -eq '0BDA:C820' -and $usbFunction -and $usbFunction -ne '02')
+    $wifiFunction = -not ($key -in '0BDA:C820','0BDA:B851' -and $usbFunction -and $usbFunction -ne '02')
     if ($vendor -and $WifiChips.ContainsKey($key) -and $WifiChips[$key][0] -like 'supported*' -and $wifiFunction) {
       $kind = $WifiChips[$key][0]; $chip = $WifiChips[$key][1]
     } else { $kind = 'usb' }
@@ -247,7 +249,7 @@ function Select-SupportedWifiCard($Devices) {
     $kind = (Classify-WifiCard $dev.InstanceId $dev.FriendlyName).Kind
     if ($kind -like 'supported*' -or $kind -eq 'intel-be-exp') {
       # RTL8821CU: prefer the WLAN function MI_02 over the composite parent.
-      if ("$($dev.InstanceId)" -match '^USB\\VID_0BDA&PID_C820&MI_02(?=&|\\|$)') { return $dev }
+      if ("$($dev.InstanceId)" -match '^USB\\VID_0BDA&PID_(C820|B851)&MI_02(?=&|\\|$)') { return $dev }
       if (-not $fallback) { $fallback = $dev }
     }
   }
@@ -1119,7 +1121,7 @@ if ($card) {
   W "- Device: $($card.FriendlyName), status $($card.Status), class $($card.Class)"
   W "- Hardware ID: ``$(($card.InstanceId -split '\\')[1])``"
   $c = Classify-WifiCard $card.InstanceId $card.FriendlyName
-  if ($card.InstanceId -match '^PCI\\VEN_8086&DEV_(A840|7740)(?=&|\\|$)' -or $card.InstanceId -match '^USB\\VID_(?:2357&PID_0150|0BDA&PID_C820)(?=&|\\|$)') {
+  if ($card.InstanceId -match '^PCI\\VEN_8086&DEV_(A840|7740)(?=&|\\|$)' -or $card.InstanceId -match '^USB\\VID_(?:2357&PID_0150|0BDA&PID_C820|0BDA&PID_B851)(?=&|\\|$)') {
     W "- Chip: $($c.Chip); $($c.Status)"
   }
   W "- Driver: service $(Card-Prop 'DEVPKEY_Device_Service'), INF $(Card-Prop 'DEVPKEY_Device_DriverInfPath'), version $(Card-Prop 'DEVPKEY_Device_DriverVersion'), provider $(Card-Prop 'DEVPKEY_Device_DriverProvider')"

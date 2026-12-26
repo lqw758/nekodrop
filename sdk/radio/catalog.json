@@ -198,6 +198,11 @@
       "family": "Realtek RTL8821CU (USB, experimental)",
       "mi": "02"
     },
+    "USB:0BDA:B851": {
+      "backend": "devourer",
+      "family": "Realtek RTL8851BU (USB, experimental)",
+      "mi": "02"
+    },
     "USB:2357:0150": {
       "backend": "devourer",
       "family": "TP-Link RTL8832CU (USB)"
