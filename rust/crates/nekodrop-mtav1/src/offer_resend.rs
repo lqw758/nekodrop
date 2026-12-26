@@ -83,7 +83,7 @@ pub fn deliver<L>(
         }
     });
     // Nothing may be written once the group is gone.
-    let reached = joined.swap(true, Ordering::AcqRel);
+    let reached = joined.swap(true, Ordering::AcqRel) || server.contacted();
     if !reached && matches!(outcome, SendOutcome::Failed(_)) {
         eprintln!("mtav1: {NEVER_JOINED}");
         return SendOutcome::Failed(NEVER_JOINED.into());
