@@ -30,10 +30,6 @@ PnpLockdown = 1
 %DeviceDesc8851BU% = WinUSB_Install, USB\VID_0BDA&PID_B851&MI_02
 ; RTL8811CU is a single-function Wi-Fi device (no Bluetooth interface): the whole device.
 %DeviceDesc8811CU% = WinUSB_Install, USB\VID_0BDA&PID_C811
-; RTL8851BU cold-plug ZeroCD mode. NekoDrop explicitly rebinds only this
-; single-function boot image long enough to send the SCSI LoEj eject; the
-; device then re-enumerates as B851 (Wi-Fi MI_02 + Bluetooth MI_00).
-%DeviceDesc8851ZU% = WinUSB_Install, USB\VID_0BDA&PID_1A2B
 
 [WinUSB_Install.NT]
 Include = winusb.inf
@@ -59,4 +55,3 @@ DeviceDesc = "TP-Link RTL8832CU Wi-Fi user-space radio (nekodrop WinUSB)"
 DeviceDesc8821CU = "Realtek RTL8821CU Wi-Fi user-space radio (nekodrop WinUSB, MI_02)"
 DeviceDesc8851BU = "Realtek RTL8851BU Wi-Fi user-space radio (nekodrop WinUSB, MI_02, experimental)"
 DeviceDesc8811CU = "Realtek RTL8811CU Wi-Fi user-space radio (nekodrop WinUSB)"
-DeviceDesc8851ZU = "Realtek RTL8851BU ZeroCD mode-switch interface (nekodrop WinUSB)"

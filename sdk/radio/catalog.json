@@ -189,6 +189,11 @@
       },
       "family": "BE211 (Panther Lake WH, experimental)"
     },
+    "USB:0BDA:B851": {
+      "backend": "devourer",
+      "family": "Realtek RTL8851BU (USB, experimental)",
+      "mi": "02"
+    },
     "USB:0BDA:C811": {
       "backend": "devourer",
       "family": "Realtek RTL8811CU (USB, experimental)"
@@ -196,11 +201,6 @@
     "USB:0BDA:C820": {
       "backend": "devourer",
       "family": "Realtek RTL8821CU (USB, experimental)",
-      "mi": "02"
-    },
-    "USB:0BDA:B851": {
-      "backend": "devourer",
-      "family": "Realtek RTL8851BU (USB, experimental)",
       "mi": "02"
     },
     "USB:2357:0150": {
