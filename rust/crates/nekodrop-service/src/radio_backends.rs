@@ -190,6 +190,8 @@ pub struct ChipTraits {
     pub finish_scan_before_stop: bool,
     /// Radio receives one spatial stream, so `awdld` must not announce two (MT7902, #354).
     pub single_stream: bool,
+    /// The chip cannot decode LDPC, so `awdld` must not announce it (RTL8821C, #694).
+    pub no_rx_ldpc: bool,
 }
 
 impl Default for ChipTraits {
@@ -205,6 +207,7 @@ impl Default for ChipTraits {
             live_station_mode_switch: false,
             finish_scan_before_stop: false,
             single_stream: false,
+            no_rx_ldpc: false,
         }
     }
 }
@@ -307,6 +310,7 @@ pub fn chip_traits(chip: ChipKind) -> ChipTraits {
         ChipKind::Rtl8821 | ChipKind::Rtl8821Usb => ChipTraits {
             stop: RadioStop::ExitsOnPipeClose,
             single_stream: true,
+            no_rx_ldpc: true,
             ..Default::default()
         },
         ChipKind::Rtw89 => ChipTraits {
@@ -842,6 +846,7 @@ mod tests {
                 ChipTraits {
                     stop: RadioStop::ExitsOnPipeClose,
                     single_stream: true,
+                    no_rx_ldpc: true,
                     ..Default::default()
                 },
             ),
@@ -850,6 +855,7 @@ mod tests {
                 ChipTraits {
                     stop: RadioStop::ExitsOnPipeClose,
                     single_stream: true,
+                    no_rx_ldpc: true,
                     ..Default::default()
                 },
             ),

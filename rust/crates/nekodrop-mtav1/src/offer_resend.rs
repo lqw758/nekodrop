@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 const INTERVAL: Duration = Duration::from_secs(8);
 const MAX_RESENDS: u8 = 6;
+pub const NEVER_JOINED: &str = "the phone never joined the Wi-Fi Direct group";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
@@ -84,7 +85,8 @@ pub fn deliver<L>(
     // Nothing may be written once the group is gone.
     let reached = joined.swap(true, Ordering::AcqRel);
     if !reached && matches!(outcome, SendOutcome::Failed(_)) {
-        eprintln!("mtav1: the phone never joined the Wi-Fi Direct group");
+        eprintln!("mtav1: {NEVER_JOINED}");
+        return SendOutcome::Failed(NEVER_JOINED.into());
     }
     outcome
 }

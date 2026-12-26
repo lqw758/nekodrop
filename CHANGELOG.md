@@ -24,6 +24,8 @@
 - **外观**：窗口不在前台时，半透明背景会变成纯色，和 Windows 自带应用一致。
 - **系统分享面板**：nekodrop 的图标可以正常显示。
 - **文字**：泛指时统一写「Apple 设备」，「账号」页改名为「Apple 账号」；互传的诊断按钮并入「关于」页的诊断信息。
+- **RTL8821CE / RTL8821CU**（#694）：不再向 iPhone 声明这颗芯片不支持的 LDPC 编码。从 v3.6.7 起，iPhone 可能因此搜不到电脑，或搜到了也传不了。
+- **互传联盟 v1**（#701）：发送失败时，诊断报告会区分「手机没有连上电脑的直连热点」和「连上后传输出错」。
 - **自动选信道**（#758）：高通 WCN7850 和联发科 MT7902、MT7921、MT7922、MT7925、MT7927 现在按登录用户的国家或地区选择 AirDrop 起始信道，避免选错后搜不到 iPhone。手动设置的信道不受影响。感谢 [@chn-mx](https://github.com/chn-mx)。
 
 ### English
@@ -40,6 +42,8 @@
 - **Look**: the translucent background turns solid when the window is inactive, like Windows' own apps.
 - **Windows Share sheet**: the nekodrop icon now shows.
 - **Wording**: general text says “Apple devices”, and the Accounts page is now “Apple Account”. The OPPO diagnostics button has moved into Diagnostics on the About page.
+- **RTL8821CE / RTL8821CU** (#694): nekodrop no longer tells iPhones that this chip can receive LDPC, which it cannot. Since v3.6.7 that could keep an iPhone from finding the PC or sending to it.
+- **Mutual Transfer Alliance v1** (#701): when a send fails, the diagnostic report now tells a phone that never joined the PC's Wi-Fi Direct group from an error after it joined.
 - **Automatic channel** (#758): Qualcomm WCN7850 and MediaTek MT7902, MT7921, MT7922, MT7925 and MT7927 now pick the AirDrop starting channel from the signed-in user's country or region, so a wrong pick no longer hides iPhones. A channel you set yourself is unchanged. Thanks to [@chn-mx](https://github.com/chn-mx).
 
 Most of this follows a detailed report by [@loikuan](https://github.com/loikuan) in #771. Thank you!

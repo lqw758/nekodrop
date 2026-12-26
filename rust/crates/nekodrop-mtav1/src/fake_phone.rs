@@ -121,6 +121,6 @@ fn a_phone_that_ignores_every_offer_is_not_asked_forever() {
     let mut phone = FakePhone::new(dir.path().to_path_buf());
     phone.never_joins = true;
     let phone = Mutex::new(phone);
-    assert!(matches!(send(&phone, file), SendOutcome::Failed(_)));
+    assert_eq!(send(&phone, file), SendOutcome::Failed(crate::offer_resend::NEVER_JOINED.into()));
     assert_eq!(phone.lock().unwrap().writes, 7);
 }

@@ -2440,7 +2440,7 @@ patch_once(
 
 patch_once(
     main_c,
-    'getopt(argc, argv, "a:c:nrs:lj:HM:Rv")',
+    'getopt(argc, argv, "a:c:nrs:lj:HM:R',
     '\twhile ((option = getopt(argc, argv, "a:c:nrs:lj:HM:v")) != -1) {\n',
     '\twhile ((option = getopt(argc, argv, "a:c:nrs:lj:HM:Rv")) != -1) {\n',
     'main.c getopt -R (disable auto MAC rotation)',
@@ -2952,4 +2952,92 @@ patch_once(
     '\tg_new_peer_psf_pending = 0;\n'
     '\tg_wake_psf_pending = 0;\n',
     'owl core.c reset PSF wake pending flags in awdl_init',
+)
+
+# 19. -L: do not announce that we receive LDPC (#694). The RTL8821C cannot decode
+#     it (rtw88: rtw8821c_hw_spec.rx_ldpc = false), so an iPhone that believes the
+#     announcement sends unicast frames the card never delivers.
+patch_once(
+    frame_fixup_h,
+    'frame_fixup_set_rx_ldpc',
+    'void frame_fixup_set_he(int enable);\n',
+    'void frame_fixup_set_he(int enable);\n'
+    'void frame_fixup_set_rx_ldpc(int enable);\n',
+    'frame_fixup_set_rx_ldpc declaration',
+)
+patch_once(
+    frame_fixup_c,
+    'static int announce_rx_ldpc = 1;',
+    'static int announce_he;\n',
+    'static int announce_he;\n'
+    'static int announce_rx_ldpc = 1;\n'
+    '\n'
+    'void frame_fixup_set_rx_ldpc(int enable) {\n'
+    '\tannounce_rx_ldpc = enable ? 1 : 0;\n'
+    '}\n',
+    'frame_fixup_set_rx_ldpc definition',
+)
+patch_once(
+    frame_fixup_c,
+    'announced &= ~0x0001u;',
+    '\twrite_le16(caps, announced);\n',
+    '\tif (!announce_rx_ldpc)\n'
+    '\t\tannounced &= ~0x0001u; /* HT RX LDPC */\n'
+    '\twrite_le16(caps, announced);\n',
+    'frame_fixup.c HT capabilities without RX LDPC',
+)
+patch_once(
+    frame_fixup_c,
+    'info &= ~VHT_INFO_RX_LDPC;',
+    '\tunsigned rates = announce_two_streams ? VHT_RATES_TWO_STREAMS : VHT_RATES_ONE_STREAM;\n',
+    '\tif (!announce_rx_ldpc)\n'
+    '\t\tinfo &= ~VHT_INFO_RX_LDPC;\n'
+    '\tunsigned rates = announce_two_streams ? VHT_RATES_TWO_STREAMS : VHT_RATES_ONE_STREAM;\n',
+    'frame_fixup.c VHT capabilities without RX LDPC',
+)
+patch_once(
+    frame_fixup_test_c,
+    'a radio without LDPC does not announce it',
+    '\t       "one stream and the long guard interval keep VHT LDPC/STBC without SGI80");\n',
+    '\t       "one stream and the long guard interval keep VHT LDPC/STBC without SGI80");\n'
+    '\n'
+    '\tstatic const uint8_t apple_ht[] = {7, 8, 0, 0, 0, 0x6F, 0x01, 0x13, 0xFF, 0, 0};\n'
+    '\tframe_fixup_announce(0, 1, 80);\n'
+    '\tsent = add(frame, start_frame(frame, 0), apple_ht, sizeof(apple_ht));\n'
+    '\tgrown = frame_fixup_sent(frame, sent, sizeof(frame));\n'
+    '\texpect(grown == sent + 17 && frame[caps] == 0x6F && frame[sent + 5] == 0x30,\n'
+    '\t       "LDPC is announced by default");\n'
+    '\tframe_fixup_set_rx_ldpc(0);\n'
+    '\tsent = add(frame, start_frame(frame, 0), apple_ht, sizeof(apple_ht));\n'
+    '\tgrown = frame_fixup_sent(frame, sent, sizeof(frame));\n'
+    '\tframe_fixup_set_rx_ldpc(1);\n'
+    '\texpect(grown == sent + 17 && frame[caps] == 0x6E && frame[caps + 1] == 0x01 &&\n'
+    '\t\t       frame[sent + 5] == 0x20 && frame[sent + 6] == 0x01,\n'
+    '\t       "a radio without LDPC does not announce it");\n',
+    'frame_fixup_test.c a radio without LDPC',
+)
+patch_once(
+    main_c,
+    'getopt(argc, argv, "a:c:nrs:lj:HM:RLv")',
+    '\twhile ((option = getopt(argc, argv, "a:c:nrs:lj:HM:Rv")) != -1) {\n',
+    '\twhile ((option = getopt(argc, argv, "a:c:nrs:lj:HM:RLv")) != -1) {\n',
+    'main.c getopt -L (no RX LDPC)',
+)
+patch_once(
+    main_c,
+    "option == 'L'",
+    "\t\t} else if (option == 'R') {\n"
+    '\t\t\twinawdl_set_bh_rotation(0);\n',
+    "\t\t} else if (option == 'R') {\n"
+    '\t\t\twinawdl_set_bh_rotation(0);\n'
+    "\t\t} else if (option == 'L') {\n"
+    '\t\t\tframe_fixup_set_rx_ldpc(0);\n',
+    'main.c handle -L flag',
+)
+patch_once(
+    main_c,
+    '[-L]',
+    '[-R] [-n] [-r] "\n',
+    '[-R] [-L] [-n] [-r] "\n',
+    'main.c usage -L',
 )

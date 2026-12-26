@@ -353,6 +353,12 @@ pub fn probe_awdld_no_rotation(exe: &Path) -> bool {
         .is_some_and(|usage| usage.contains("[-R]") && !usage.contains("option -- R"))
 }
 
+/// An older or independently built awdld may not know how to leave LDPC out.
+pub fn probe_awdld_no_ldpc(exe: &Path) -> bool {
+    run_awdld_probe(exe, &["-L", "-Z"], AWDLD_PROBE_TIMEOUT)
+        .is_some_and(|usage| usage.contains("[-L]") && !usage.contains("option -- L"))
+}
+
 /// Probes whether `exe` (`awdld.exe`) accepts `-a <mac>` without using the cache.
 pub fn probe_awdld_fixed_address_uncached(exe: &Path) -> bool {
     match run_awdld_probe(exe, &["-a", "02:00:00:00:00:00", "-Z"], AWDLD_PROBE_TIMEOUT) {

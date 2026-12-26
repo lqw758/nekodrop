@@ -458,7 +458,8 @@ impl HardwareBackend for WindowsHardwareBackend {
             })
         }
     }
-    fn awdl(&self, ch: i32, he: bool, single: bool, stable: bool, no_rotation: bool, g: u64) -> Result<()> {
+    #[allow(clippy::too_many_arguments)]
+    fn awdl(&self, ch: i32, he: bool, single: bool, stable: bool, no_rotation: bool, no_ldpc: bool, g: u64) -> Result<()> {
         let exe = self.root.join("awdl/awdld.exe");
         let mut args = vec!["-c".into(), ch.to_string()];
         if he && runner::probe_awdld_high_throughput(&exe) {
@@ -472,6 +473,9 @@ impl HardwareBackend for WindowsHardwareBackend {
         }
         if no_rotation && runner::probe_awdld_no_rotation(&exe) {
             args.push("-R".into());
+        }
+        if no_ldpc && runner::probe_awdld_no_ldpc(&exe) {
+            args.push("-L".into());
         }
         self.children.lock().unwrap_or_else(|e| e.into_inner()).awdl = Some(self.spawn(&exe, args, g, false)?);
         let token = self.awdl_gen.fetch_add(1, Ordering::AcqRel).wrapping_add(1);
