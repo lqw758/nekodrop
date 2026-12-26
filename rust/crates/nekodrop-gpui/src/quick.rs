@@ -159,13 +159,14 @@ impl Ui {
         for (i, key) in mode_picture::ORDER.into_iter().enumerate() {
             let label = L::t(&format!("mode.{key}"));
             let on = key == mode;
+            let enabled = on || mode_picture::selectable(wifi, key);
             let mut row = at(12., y, 238., 32.).shape(Part::Chip, 6.).child(
                 at(8., 10., 12., 12.)
                     .rounded_full()
                     .border(px(1.5))
                     .border_color(rgb(if on { TEAL } else { SUB })),
             );
-            let text = txt(28., 16., 172., label, 12., if on { TEAL } else { INK });
+            let text = txt(28., 16., 172., label, 12., if on { TEAL } else if enabled { INK } else { SUB });
             row = if on {
                 row.child(radar::disc(14., 16., 3., TEAL))
                     .child(strong(text))
@@ -173,6 +174,11 @@ impl Ui {
                 row.child(text)
             }
             .child(mode_picture::badges(202., 16., key));
+            if !enabled {
+                menu = menu.child(row.opacity(0.55));
+                y += 32.;
+                continue;
+            }
             menu = menu.child(press(row.hover(|s|s.bg(rgb(TINT))), 71110 + i, cx, move |s, _, _| {
                 if s.demo {
                     s.state.wifi["mode"] = json!(key)

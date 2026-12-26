@@ -6,15 +6,43 @@
 
 ---
 
-## Unreleased
+## v3.6.11 (Preview / 预览版)
+
+这一版主要按 [@loikuan](https://github.com/loikuan) 在 #771 里的逐条反馈修改，感谢这么细的整理。
 
 ### 中文
 
+- **双击安装**：在资源管理器里双击模块文件会直接进入安装，不再弹出发送窗口；主题文件（`.nekotheme`）现在也能双击安装。
+- **发送窗口统一**：文件拖到小窗上、没有指定设备时，会打开和右键菜单一样的发送窗口；顶部的「粘贴」「清空」也重新对齐。固定住的小窗仍然留在原位收集文件。
+- **拖拽小窗**：雷达或发送窗口已经在眼前时，不再额外弹出小窗；窗口被挡住时照常弹出。
+- **传输历史**：改为在主窗口里打开，不再另开一个窗口。
+- **侧栏**：在设置等页面收起侧栏，窗口会一起变窄，右侧不再留下空白。
+- **托盘菜单**：行距加大，手指更好点，并跟随深色模式；「自动同意接收」的确认框换成和软件一致的样式。
+- **模块设置**：模块页里，每个已安装、有选项的内置模块旁边都有「设置」按钮，直接跳到它的选项。
+- **触屏**：点文字输入框会弹出触摸键盘；触屏电脑上，深色模式按钮离关闭按钮更远。
+- **联网方式**：网卡不支持「同时用」时，这一项变灰并说明原因。
+- **外观**：窗口不在前台时，半透明背景会变成纯色，和 Windows 自带应用一致。
+- **系统分享面板**：nekodrop 的图标可以正常显示。
+- **文字**：泛指时统一写「Apple 设备」，「账号」页改名为「Apple 账号」；互传的诊断按钮并入「关于」页的诊断信息。
 - **自动选信道**（#758）：高通 WCN7850 和联发科 MT7902、MT7921、MT7922、MT7925、MT7927 现在按登录用户的国家或地区选择 AirDrop 起始信道，避免选错后搜不到 iPhone。手动设置的信道不受影响。感谢 [@chn-mx](https://github.com/chn-mx)。
 
 ### English
 
+- **Double-click to install**: opening a module file in Explorer now installs it instead of showing the send window. Theme files (`.nekotheme`) can be installed the same way.
+- **One send window**: files dropped on the floating pill without choosing a device open the same send window as the right-click menu, and its Paste and Clear links line up again. A pinned pill still collects files in place.
+- **Floating pill**: it no longer appears while the radar or send window is already in view. It still appears when that window is covered.
+- **Transfer history** opens inside the main window instead of a second one.
+- **Sidebar**: collapsing it on Settings and other pages narrows the window too, so no empty strip is left.
+- **Tray menu**: taller rows that are easier to tap, and it follows dark mode. The auto-accept question now uses the app's own dialog.
+- **Module settings**: each installed built-in module that has options shows a Settings button that jumps to them.
+- **Touch**: tapping a text field brings up the touch keyboard, and on touch PCs the dark mode button sits further from Close.
+- **Network mode**: the simultaneous mode is greyed out, with the reason, on cards that cannot do it.
+- **Look**: the translucent background turns solid when the window is inactive, like Windows' own apps.
+- **Windows Share sheet**: the nekodrop icon now shows.
+- **Wording**: general text says “Apple devices”, and the Accounts page is now “Apple Account”. The OPPO diagnostics button has moved into Diagnostics on the About page.
 - **Automatic channel** (#758): Qualcomm WCN7850 and MediaTek MT7902, MT7921, MT7922, MT7925 and MT7927 now pick the AirDrop starting channel from the signed-in user's country or region, so a wrong pick no longer hides iPhones. A channel you set yourself is unchanged. Thanks to [@chn-mx](https://github.com/chn-mx).
+
+Most of this follows a detailed report by [@loikuan](https://github.com/loikuan) in #771. Thank you!
 
 ---
 

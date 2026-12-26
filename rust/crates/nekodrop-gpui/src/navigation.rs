@@ -61,7 +61,7 @@ fn rail_indices(apps: &apps::Registry, show_mcp: bool, saved: &mut Vec<String>) 
     for i in &ids {
         let Some(k) = rail_key(*i, apps) else { continue };
         if !saved.contains(&k) {
-            let at = if *i > WIFI + 1 {
+            let at = if *i > HISTORY + 1 {
                 saved.iter().position(|id|id=="builtin:set.tab.updates").unwrap_or(saved.len())
             } else { saved.len() };
             saved.insert(at, k);
@@ -155,7 +155,11 @@ fn drag_preserves_identity_and_order() {
 }
 
 pub const WIFI: usize = 10;
+/// Transfer history, opened from the radar. It has no icon of its own in the
+/// strip: Home stays highlighted and leads back.
+pub const HISTORY: usize = 11;
 pub const RAIL: f32 = 48.;
+pub const WIDE_RAIL: f32 = 176.;
 pub const TOP_RAIL: f32 = 44.;
 pub const HOME: f32 = 420. + RAIL;
 pub const FULL: f32 = 728.;
@@ -179,13 +183,14 @@ pub fn title(i: usize) -> String {
 pub struct Nav {
     pub tab: Option<usize>,
     pub hidden: bool,
-    editor: Option<Entity<Ui>>,
+    pub(super) editor: Option<Entity<Ui>>,
     wireless: Option<Entity<Ui>>,
     pub(super) parent: Option<WeakEntity<Ui>>,
     anchor: Option<PixelRect>,
     last: Option<PixelRect>,
     ticket: Option<Rc<()>>,
-    strip_base: Option<f32>,
+    /// Page width without the strip, and the strip width, while only the strip moves.
+    strip: Option<(f32, f32)>,
     pub client: Option<f32>,
     pages: Option<Pages>,
     leaving: Option<Entity<Ui>>,
@@ -215,7 +220,7 @@ impl Pages {
             - if hidden {
                 0.
             } else {
-                (self.full - forms::WIDTH).clamp(RAIL, 176.)
+                (self.full - forms::WIDTH).clamp(RAIL, WIDE_RAIL)
             };
         let viewport = width - rail;
         let (x, y) = if self.right {
@@ -281,8 +286,16 @@ impl Nav {
         let anchor = *self.anchor.get_or_insert(now);
         let no_side = self.hidden || skin::layout().rail.is_horizontal();
         let width = placement::panel_size(demo, wide, self.hidden).0;
-        let strip_only = self.tab.is_none() && !wide;
-        self.strip_base = strip_only.then_some(width - if no_side { 0. } else { RAIL });
+        // The page stays: only the strip beside it appears or goes away.
+        let strip_only = self.tab.is_some() == wide;
+        self.strip = strip_only.then(|| {
+            if wide {
+                let page = placement::panel_size(demo, true, true).0;
+                (page, placement::panel_size(demo, true, false).0 - page)
+            } else {
+                (width - if no_side { 0. } else { RAIL }, RAIL)
+            }
+        });
         let rect = fit(work_area(now), anchor, w.scale_factor(), width);
         self.last = Some(rect);
         self.leaving = None;
@@ -383,7 +396,7 @@ impl Nav {
                     if weak
                         .update(&mut app, |ui, cx| {
                             ui.nav.client = None;
-                            ui.nav.strip_base = None;
+                            ui.nav.strip = None;
                             ui.nav.pages = None;
                             ui.nav.leaving = None;
                             cx.notify()
@@ -431,6 +444,25 @@ impl Ui {
             pane
         }));
         self.nav.tab = Some(WIFI);
+    }
+    // Same pane slot as Wi-Fi: a page inside the main window, never a second one.
+    pub(super) fn begin_history(&mut self, cx: &mut Context<Self>) {
+        let mut pane = self.clone();
+        pane.page = History;
+        pane.nav = Nav {
+            parent: Some(cx.weak_entity()),
+            ..Default::default()
+        };
+        pane.tab = 0;
+        pane.scroll = ScrollHandle::new();
+        pane.glide = Default::default();
+        pane.thumb_drag = None;
+        pane.edit.init(cx, String::new());
+        self.nav.wireless = Some(cx.new(move |cx| {
+            pane.watch(cx);
+            pane
+        }));
+        self.nav.tab = Some(HISTORY);
     }
     pub(super) fn begin_editor(&mut self, i: usize, cx: &mut Context<Self>) {
         preferences::reset_drafts();
@@ -495,12 +527,15 @@ impl Ui {
         self.plugin_peer = None;
         self.thumb_drag = None;
         w.blur();
-        if old == Some(WIFI) {
+        if matches!(old, Some(WIFI | HISTORY)) {
             self.nav.wireless = None;
         }
         if to == Some(WIFI) {
             self.flush_editor(cx);
             self.begin_wireless(cx);
+        } else if to == Some(HISTORY) {
+            self.flush_editor(cx);
+            self.begin_history(cx);
         } else if let Some(i) = to {
             if let Some(editor) = &self.nav.editor {
                 editor.update(cx, |s, cx| {
@@ -541,7 +576,8 @@ impl Ui {
     }
     pub(super) fn appearance_button(&self, root: Div, width: f32, height: f32, cx: &mut Context<Self>) -> Div {
         let header_y = skin::layout().header_y(height);
-        let right = width - if skin::mac() { 6. } else { 42. };
+        // A finger aiming at close must not land here; a mouse needs no gap.
+        let right = width - if skin::mac() { 6. } else { 42. + touch::close_gap() };
         let (glyph, key, next) = match self.state.color_mode.as_str() {
             "dark" => ("\u{e708}", "nav.dark", "light"),
             "light" => ("\u{e706}", "nav.light", "system"),
@@ -607,8 +643,8 @@ impl Ui {
             s.quick_popup = None;
             s.recv_popup = None;
             placement::set_hidden(s.demo, s.nav.hidden);
-            if s.nav.tab.is_none() && !skin::layout().rail.is_horizontal() {
-                s.nav.resize(w, false, s.demo, s.still, cx);
+            if !skin::layout().rail.is_horizontal() {
+                s.nav.resize(w, s.nav.tab.is_some(), s.demo, s.still, cx);
             }
         }));
         let mut visible = motion::glide_to(
@@ -622,16 +658,17 @@ impl Ui {
         // The actual native width is the clock for a rail-only reveal.
         // Growing the window and the rail by exactly the same amount keeps
         // the radar, staged files and history from stretching or rewrapping.
-        if !wide
-            && !horizontal
-            && let Some(base) = self.nav.strip_base
+        let mut moving_strip = None;
+        if !horizontal
+            && let Some((base, strip)) = self.nav.strip
             && self
                 .nav
                 .ticket
                 .as_ref()
                 .is_some_and(|ticket| Rc::weak_count(ticket) > 0)
         {
-            visible = ((width - base) / RAIL).clamp(0., 1.);
+            visible = ((width - base) / strip.max(1.)).clamp(0., 1.);
+            moving_strip = Some(strip);
         }
         let show_mcp = self.demo || mcp::installed();
         let demo = self.demo;
@@ -852,7 +889,7 @@ impl Ui {
                 let end = (pages.full - forms::WIDTH).clamp(RAIL, 176.);
                 RAIL + (end - RAIL) * pages.progress(width)
             } else if wide {
-                (width - forms::WIDTH).clamp(RAIL, 176.)
+                moving_strip.unwrap_or((width - forms::WIDTH).clamp(RAIL, WIDE_RAIL))
             } else {
                 48.
             };

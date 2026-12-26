@@ -9,6 +9,7 @@ use crate::{
     tray::*,
 };
 use nekodrop_core::{l10n::L, settings::Settings};
+use std::mem::size_of;
 use std::sync::{mpsc, Arc};
 use windows::{
     core::{w, HSTRING},
@@ -152,12 +153,15 @@ impl DropCallback for Target {
             .iter()
             .filter(|(r, _)| pt.x >= r.left && pt.x < r.right && pt.y >= r.top && pt.y < r.bottom)
             .map(|(_, id)| id.clone())
-            .collect();
+            .collect::<Vec<_>>();
+        let loose = target_ids.is_empty();
         (self.1)(ShellEvent::DragFloatSend {
             target_ids,
             items: data.items,
         });
-        post(self.0, STAGED);
+        unsafe {
+            let _ = PostMessageW(HWND(self.0 as _), STAGED, WPARAM(loose as usize), LPARAM(0));
+        }
         DROPEFFECT_COPY
     }
 }
@@ -1068,7 +1072,10 @@ fn run(
                             });
                         }
                     }
-                    PILL if settings.drag_float_window && any_drag_button_down() => {
+                    PILL if settings.drag_float_window
+                        && any_drag_button_down()
+                        && !snapshot.drop_windows.iter().any(|w| mostly_visible(*w)) =>
+                    {
                         if panel.is_none() {
                             emit(ShellEvent::DragFloatLookingChanged(true));
                             show = Some(Panel::Pill);
@@ -1076,6 +1083,14 @@ fn run(
                     }
                     EXPAND if !panel.as_ref().is_some_and(|p| p.kind == Panel::Staged) => {
                         show = Some(Panel::Expand)
+                    }
+                    // Files dropped without a device continue in the same send
+                    // window as the Explorer menu; the app opens it.
+                    STAGED if system_menu
+                        && msg.wParam.0 == 1
+                        && !settings.drag_float_pinned =>
+                    {
+                        hide = true
                     }
                     STAGED => show = Some(Panel::Staged),
                     END_DRAG => {
@@ -1516,14 +1531,43 @@ pub fn snapshot(
 }
 
 // Keep the Windows menu keyboard/accessibility behavior and WPF's grouping.
+/// Height of the blank picture in a tray menu row, before Windows adds its margins.
+const MENU_ROW: f64 = 30.;
+
+/// Lets popup menus follow a dark theme. uxtheme exports this by ordinal only;
+/// without it, or before Windows 10 1903, menus simply stay light.
+fn dark_menus(dark: bool) {
+    use windows::{core::{s, PCSTR}, Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryA}};
+    if windows_build_number() < 18362 {
+        return;
+    }
+    unsafe {
+        let Ok(lib) = LoadLibraryA(s!("uxtheme.dll")) else { return };
+        let (Some(set), Some(flush)) = (
+            GetProcAddress(lib, PCSTR(135 as *const u8)),
+            GetProcAddress(lib, PCSTR(136 as *const u8)),
+        ) else { return };
+        let set: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(set);
+        let flush: unsafe extern "system" fn() = std::mem::transmute(flush);
+        set(if dark { 2 } else { 3 }); // ForceDark, ForceLight
+        flush();
+    }
+}
+
 struct TrayMenu<'a> {
     handle: HMENU,
     actions: Vec<(&'a String, &'a crate::contract::ShellPluginMenuItem)>,
+    spacer: windows::Win32::Graphics::Gdi::HBITMAP,
 }
 
 impl Drop for TrayMenu<'_> {
     fn drop(&mut self) {
-        unsafe { let _ = DestroyMenu(self.handle); }
+        unsafe {
+            let _ = DestroyMenu(self.handle);
+            if !self.spacer.is_invalid() {
+                let _ = windows::Win32::Graphics::Gdi::DeleteObject(self.spacer);
+            }
+        }
     }
 }
 
@@ -1537,7 +1581,7 @@ impl<'a> TrayMenu<'a> {
         let check = |on| if on { MF_CHECKED } else { MF_STRING };
         unsafe {
             let menu = CreatePopupMenu().ok()?;
-            let mut result = Self { handle: menu, actions: Vec::new() };
+            let mut result = Self { handle: menu, actions: Vec::new(), spacer: Default::default() };
             append(menu, 1, &t.tray_open, MF_STRING)?;
             let _ = SetMenuDefaultItem(menu, 1, 0);
             AppendMenuW(menu, MF_SEPARATOR, 0, None).ok()?;
@@ -1576,6 +1620,58 @@ impl<'a> TrayMenu<'a> {
             Some(result)
         }
     }
+    /// Rows tall enough for a finger. A transparent picture sets the height, so
+    /// Windows still draws the menu and keeps its corners, keyboard and Narrator.
+    fn roomy(&mut self, scale: f64) -> windows::core::Result<()> {
+        use windows::Win32::Graphics::Gdi::*;
+        let px = |v: f64| (v * scale).round() as i32;
+        let info = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: px(16.),
+                biHeight: -px(MENU_ROW),
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        // Windows zero-fills the section: every pixel is fully transparent.
+        let mut bits = std::ptr::null_mut();
+        self.spacer = unsafe {
+            CreateDIBSection(HDC::default(), &info, DIB_RGB_COLORS, &mut bits, None, 0)?
+        };
+        self.space(self.handle)
+    }
+    fn space(&self, menu: HMENU) -> windows::core::Result<()> {
+        unsafe {
+            // Check marks and pictures share one column.
+            SetMenuInfo(menu, &MENUINFO {
+                cbSize: size_of::<MENUINFO>() as u32,
+                fMask: MIM_STYLE,
+                dwStyle: MNS_CHECKORBMP,
+                ..Default::default()
+            })?;
+            for i in 0..GetMenuItemCount(menu).max(0) {
+                let mut item = MENUITEMINFOW {
+                    cbSize: size_of::<MENUITEMINFOW>() as u32,
+                    fMask: MIIM_FTYPE | MIIM_SUBMENU,
+                    ..Default::default()
+                };
+                GetMenuItemInfoW(menu, i as u32, true, &mut item)?;
+                if item.fType.0 & MFT_SEPARATOR.0 != 0 { continue; }
+                if !item.hSubMenu.is_invalid() { self.space(item.hSubMenu)?; }
+                SetMenuItemInfoW(menu, i as u32, true, &MENUITEMINFOW {
+                    cbSize: size_of::<MENUITEMINFOW>() as u32,
+                    fMask: MIIM_BITMAP,
+                    hbmpItem: self.spacer,
+                    ..Default::default()
+                })?;
+            }
+        }
+        Ok(())
+    }
     fn event(&self, snapshot: &ShellUiSnapshot, cmd: i32) -> Option<ShellEvent> {
         let actions = &self.actions;
         Some(match cmd {
@@ -1601,7 +1697,11 @@ impl<'a> TrayMenu<'a> {
 }
 
 fn native_menu(hwnd: HWND, snapshot: &ShellUiSnapshot) -> Option<ShellEvent> {
-    let menu = TrayMenu::build(snapshot)?;
+    let mut menu = TrayMenu::build(snapshot)?;
+    dark_menus(snapshot.theme.dark);
+    if let Err(e) = menu.roomy(dpi_scale_at(cursor_position(), hwnd)) {
+        tracing::debug!("tray menu spacing: {e}");
+    }
     unsafe {
         let mut pt = POINT::default();
         GetCursorPos(&mut pt).ok()?;
@@ -1627,8 +1727,18 @@ mod menu_tests {
         let mut snap = ShellUiSnapshot::default();
         snap.strings = crate::contract::ShellLocalizedStrings::from_core_l10n();
         snap.mode = "ondemand".into();
-        let menu = TrayMenu::build(&snap).unwrap();
+        let mut menu = TrayMenu::build(&snap).unwrap();
+        menu.roomy(1.5).unwrap();
         unsafe {
+            for (menu, i) in [(menu.handle, 2), (GetSubMenu(menu.handle, 4), 0)] {
+                let mut item = MENUITEMINFOW {
+                    cbSize: size_of::<MENUITEMINFOW>() as u32,
+                    fMask: MIIM_BITMAP,
+                    ..Default::default()
+                };
+                GetMenuItemInfoW(menu, i, true, &mut item).unwrap();
+                assert!(!item.hbmpItem.is_invalid());
+            }
             assert_eq!(GetMenuItemCount(menu.handle), 11);
             let sub = GetSubMenu(menu.handle, 4);
             assert!(!sub.is_invalid());

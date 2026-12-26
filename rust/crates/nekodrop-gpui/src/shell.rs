@@ -167,6 +167,39 @@ fn discovery_panel(page: Page, tab: Option<usize>) -> bool {
     page == Send || (page == Main && tab.is_none())
 }
 
+// Windows that accept dropped files, so the floating pill is not needed there.
+fn drop_panels(cx: &App) -> Vec<AnyWindowHandle> {
+    cx.windows().into_iter()
+        .filter(|h| h.downcast::<crate::finder::Finder>().is_some()
+            || h.downcast::<Ui>().is_some_and(|h|
+                h.read(cx).is_ok_and(|u| discovery_panel(u.page, u.nav.tab))))
+        .collect()
+}
+
+fn with_panels(mut s: ShellUiSnapshot, panels: &[(AnyWindowHandle, isize)]) -> ShellUiSnapshot {
+    s.drop_windows = panels.iter().map(|(_, raw)| *raw).collect();
+    s
+}
+
+/// Hand a double-clicked package to the settings page, which reports the result.
+/// The page may still be loading its own data, so wait until it is idle.
+fn install_opened(action: &'static str, path: String, cx: &mut App) {
+    let Some(editor) = cx.windows().iter().filter_map(|h| h.downcast::<Ui>())
+        .find_map(|h| h.read(cx).ok().and_then(|u| u.nav.editor.clone())) else { return };
+    let editor = editor.downgrade();
+    cx.spawn(async move |cx| {
+        for _ in 0..100 {
+            let started = editor.update(cx, |ui, cx| {
+                let idle = !ui.prefs.busy;
+                if idle { ui.perform(action, json!({"path": path}), cx) }
+                idle
+            });
+            if started.unwrap_or(true) { return }
+            cx.background_executor().timer(Duration::from_millis(100)).await;
+        }
+    }).detach();
+}
+
 async fn drive(
     cx: &mut AsyncApp,
     mut ui: Ui,
@@ -182,12 +215,14 @@ async fn drive(
     let mut foreground = false;
     let mut main_was_open = false;
     let mut main_closed = None;
+    let mut panels: Vec<(AnyWindowHandle, isize)> = Vec::new();
     loop {
         cx.background_executor()
             .timer(Duration::from_millis(100))
             .await;
         let mut open = None;
         let mut tab = None;
+        let mut package = None;
         let mut toggle = false;
         let mut finder_sync = false;
         if let Some(state) = l.changed(ui.state.version) {
@@ -217,7 +252,7 @@ async fn drive(
             finder_sync = ui.state.version != 0 && ui.state.finder_look != state.finder_look;
             settings.finder_look = state.finder_look;
             settings.drag_float_window = state.options.get(preferences::FLOAT_OPTION).copied().unwrap_or(false);
-            host.update(settings.clone(), snapshot(&settings, &state));
+            host.update(settings.clone(), with_panels(snapshot(&settings, &state), &panels));
             if skin::changed(&ui.state, &state) && skin::activate(&state) {
                 let _ = cx.update(|cx| cx.refresh_windows());
             }
@@ -234,9 +269,13 @@ async fn drive(
  E::TrayRunReport=>l.send(Action::Report),
  E::TrayToggleDiscoverable(on)=>l.send(Action::Settings(json!({"Discoverable":on}))),
  E::TrayToggleAutoAccept=>{
- let enable=settings.auto_accept_mode=="off";
- if !enable||rfd::MessageDialog::new().set_title("NekoDrop").set_description(L::t("recv.autoAcceptAsk")).set_buttons(rfd::MessageButtons::YesNo).show()==rfd::MessageDialogResult::Yes{
- l.send(Action::Settings(json!({"AutoAcceptMode":if enable{"everyone"}else{"off"},"Ask":!enable})))}
+ if settings.auto_accept_mode=="off" {
+     let l=l.clone();
+     let _=cx.update(|cx|super::confirm::ask(cx,L::t("recv.autoAcceptAsk"),L::t("dialog.confirm"),
+         move |_|l.send(Action::Settings(json!({"AutoAcceptMode":"everyone","Ask":false})))));
+ } else {
+     l.send(Action::Settings(json!({"AutoAcceptMode":"off","Ask":true})))
+ }
  }
  E::TraySelectMode(mode)=>l.send(Action::Service(json!({"do":"mode","mode":mode}))),
  E::DragFloatLookingChanged(on)=>{looking=on;l.send(Action::Look(visible||looking,visible))}
@@ -255,9 +294,10 @@ async fn drive(
  E::DragFloatCancelDevice(id)=>l.send(Action::Transfer("arm_or_cancel_transfer",json!({"deviceId":id}))),
  E::DragFloatSend{items,target_ids}=>{
  if target_ids.is_empty() {
-     // Dropping on the desktop panel stages files in place. Only the
-     // explicit open action (no paths and no targets) opens a send window.
-     if items.is_empty() { open=Some(Send) } else { ui.stage_files(items) }
+     // Without a chosen device a drop goes on in the same send window as the
+     // Explorer menu. A pinned panel keeps collecting files in place.
+     if items.is_empty() || !settings.drag_float_pinned { open=Some(Send) }
+     if !items.is_empty() { ui.stage_files(items) }
  }
  else if linked::is_group_drop(&ui.state.links,&ui.state.raw_peers,&target_ids){
      ui.float_links(&target_ids,items);
@@ -282,6 +322,10 @@ async fn drive(
          Some(ToastAction::Update)=>{open=Some(Settings);tab=Some(7);}
          _=>open=Some(Main),
      }
+ } else if let Some((action,path))=package_arg(&args) {
+     open=Some(Settings);
+     tab=Some(if action=="theme_file"{0}else{4});
+     package=Some((action,path));
  } else {
  let (send,files)=send_args(&args);
  if files.is_empty(){open=Some(if send{Send}else{Main})}else{l.send(Action::Explorer(files,send));open=Some(Send)}
@@ -291,6 +335,19 @@ async fn drive(
  // native host never deactivates the app; accept them so the match stays exhaustive.
  E::WebViewDropQuery{..}|E::WebViewDragLeft{..}|E::WebViewDropped{..}|E::AppDeactivated{..}=>{}
  }
+        }
+        let moved = cx.update(|cx| {
+            let open = drop_panels(cx);
+            if open.iter().eq(panels.iter().map(|(h, _)| h)) {
+                return false;
+            }
+            panels = open.into_iter()
+                .filter_map(|h| h.update(cx, |_, w, _| placement::handle(w)).ok().map(|raw| (h, raw)))
+                .collect();
+            true
+        });
+        if moved.unwrap_or(false) {
+            host.update(settings.clone(), with_panels(snapshot(&settings, &ui.state), &panels));
         }
         if cx
             .update(|cx| {
@@ -345,6 +402,9 @@ async fn drive(
                     } else {
                         main_was_open |= page == Main;
                         ui.open_tab(page, tab.filter(|_| page == Page::Settings), cx);
+                    }
+                    if let Some((action, path)) = package {
+                        install_opened(action, path, cx);
                     }
                     if page==Send {ui.links_ui.close();}
                     cx.activate(true)

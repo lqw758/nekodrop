@@ -249,6 +249,50 @@ pub fn any_drag_button_down() -> bool {
     }
 }
 
+/// True when most of a window is on screen and not covered by other windows.
+pub fn mostly_visible(raw: isize) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetAncestor, IsIconic, IsWindowVisible, WindowFromPoint, GA_ROOT,
+    };
+    const GRID: i32 = 5;
+    let hwnd = HWND(raw as *mut _);
+    let mut rc = RECT::default();
+    unsafe {
+        if raw == 0
+            || !IsWindowVisible(hwnd).as_bool()
+            || IsIconic(hwnd).as_bool()
+            || GetWindowRect(hwnd, &mut rc).is_err()
+        {
+            return false;
+        }
+        let at = |from: i32, to: i32, i: i32| from + (to - from) * (2 * i + 1) / (2 * GRID);
+        let seen = (0..GRID * GRID)
+            .filter(|i| {
+                let pt = POINT {
+                    x: at(rc.left, rc.right, i % GRID),
+                    y: at(rc.top, rc.bottom, i / GRID),
+                };
+                GetAncestor(WindowFromPoint(pt), GA_ROOT) == hwnd
+            })
+            .count() as i32;
+        seen * 2 > GRID * GRID
+    }
+}
+
+/// Shows or hides the Windows touch keyboard for one of our windows.
+pub fn touch_keyboard(raw: isize, show: bool) {
+    use windows::Win32::System::WinRT::IInputPaneInterop;
+    use windows::UI::ViewManagement::InputPane;
+    let run = || -> windows::core::Result<bool> {
+        let interop = windows::core::factory::<InputPane, IInputPaneInterop>()?;
+        let pane: InputPane = unsafe { interop.GetForWindow(HWND(raw as *mut _)) }?;
+        if show { pane.TryShow() } else { pane.TryHide() }
+    };
+    if let Err(e) = run() {
+        tracing::debug!("touch keyboard: {e}");
+    }
+}
+
 pub fn cursor_position() -> POINT {
     let mut pt = POINT::default();
     unsafe {

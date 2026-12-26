@@ -60,6 +60,12 @@ pub fn fallback(wifi: &Value) -> Option<&'static str> {
     })
 }
 
+/// False for the simultaneous mode when the card in use cannot do it. An older
+/// service does not say, and a PC without a known card keeps every choice.
+pub fn selectable(wifi: &Value, mode: &str) -> bool {
+    mode != "concurrent" || wifi["concurrentSupported"] != false
+}
+
 pub fn height(mode: &str) -> f32 {
     phases(mode)
         .iter()
@@ -160,6 +166,15 @@ mod tests {
         assert_eq!(states("dedicated"), [(Down, Up)]);
         assert_eq!(states("off"), [(Up, Down)]);
         assert!(height("ondemand") > 2. * height("off"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn only_a_card_without_it_blocks_the_simultaneous_mode() {
+        assert!(selectable(&json!({}), "concurrent"));
+        assert!(selectable(&json!({"concurrentSupported":true}), "concurrent"));
+        let wifi = json!({"concurrentSupported":false});
+        assert!(!selectable(&wifi, "concurrent"));
+        assert!(["ondemand", "dedicated", "off"].iter().all(|m| selectable(&wifi, m)));
     }
 
     #[::core::prelude::v1::test]

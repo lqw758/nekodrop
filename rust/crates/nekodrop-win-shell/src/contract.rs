@@ -641,6 +641,10 @@ pub struct ShellUiSnapshot {
     /// Filled by the frontend so the native host stays dumb; not part of the wire shape.
     #[serde(skip)]
     pub invalid_staged: Vec<String>,
+    /// Open windows that take dropped files themselves. While the user can see
+    /// one of them, a drag does not also bring up the floating pill.
+    #[serde(skip)]
+    pub drop_windows: Vec<isize>,
     pub devices: Vec<ShellPeerCard>,
     /// Requests not selectable as drop targets (temporary peers or stale discovery).
     #[serde(default)]
@@ -671,6 +675,7 @@ impl Default for ShellUiSnapshot {
             drag_float_y: -1.0,
             drag_float_pinned: false,
             invalid_staged: Vec::new(),
+            drop_windows: Vec::new(),
             devices: Vec::new(),
             tray_only: Vec::new(),
             default_targets: Vec::new(),

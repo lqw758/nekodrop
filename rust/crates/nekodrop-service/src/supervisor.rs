@@ -642,6 +642,7 @@ impl SupervisorInner {
             "scanning": self.scanning,
             "wifiError": self.wifi_error,
             "concurrentFallback": self.concurrent_fallback,
+            "concurrentSupported": self.active_profile.is_none() || self.caps.supports_concurrent_wifi,
             "networks": self.networks(),
             "known": known,
         })

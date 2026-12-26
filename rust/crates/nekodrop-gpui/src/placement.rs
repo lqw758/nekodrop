@@ -169,16 +169,29 @@ fn read_size(path: Option<&std::path::Path>, wide: bool) -> (f32, f32) {
 }
 pub fn panel_size(demo: bool, wide: bool, hidden: bool) -> (f32, f32) {
     let (width, height) = read_size(geometry_file(demo).as_deref(), wide);
-    let compact = hidden || skin::layout().rail.is_horizontal();
-    (width - rail_discount(wide, compact), height)
+    (presented_width(width, wide, compact(wide, hidden)), height)
+}
+// A horizontal bar never takes width from the radar, and settings pages keep
+// their full width under it. Only a collapsed side strip narrows them.
+fn compact(wide: bool, hidden: bool) -> bool {
+    let horizontal = skin::layout().rail.is_horizontal();
+    if wide {
+        hidden && !horizontal
+    } else {
+        hidden || horizontal
+    }
+}
+fn presented_width(width: f32, wide: bool, compact: bool) -> f32 {
+    let shown = width - rail_discount(wide, compact);
+    if wide { shown.max(forms::WIDTH) } else { shown }
 }
 // Store the width including the icon strip. This keeps existing preferences
 // compatible and makes a compact/normal round trip lossless.
-fn rail_discount(wide: bool, hidden: bool) -> f32 {
-    if !wide && hidden {
-        navigation::RAIL
-    } else {
-        0.
+fn rail_discount(wide: bool, compact: bool) -> f32 {
+    match (compact, wide) {
+        (false, _) => 0.,
+        (true, false) => navigation::RAIL,
+        (true, true) => navigation::WIDE_RAIL,
     }
 }
 fn remember_size(
@@ -239,7 +252,12 @@ fn manual_dimensions_survive_reopen_and_switches() {
     let read = |wide| read_size(Some(&path), wide);
     assert_eq!(read(false), (468., 700.));
     assert_eq!(read(false).0 - rail_discount(false, true), 420.);
-    assert_eq!(rail_discount(true, true), 0.);
+    // Settings pages lose the whole labelled strip, never their own column.
+    assert_eq!(presented_width(728., true, true), forms::WIDTH);
+    assert_eq!(presented_width(728., true, false), 728.);
+    assert_eq!(presented_width(600., true, true), forms::WIDTH);
+    assert_eq!(presented_width(900., true, true), 724.);
+    assert_eq!(724. + rail_discount(true, true), 900.);
     let compact_width = 472.;
     remember_size(
         &path,
@@ -317,10 +335,7 @@ fn install(win: &Window, kind: usize) {
                 static START: std::cell::Cell<Option<(isize,PixelRect,u32)>> = const { std::cell::Cell::new(None) };
             }
             let wide = kind & WIDE != 0;
-            let discount = rail_discount(
-                wide,
-                kind & COMPACT != 0 || skin::layout().rail.is_horizontal(),
-            );
+            let discount = rail_discount(wide, compact(wide, kind & COMPACT != 0));
             match msg {
                 WM_ENTERSIZEMOVE => {
                     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
@@ -357,7 +372,9 @@ fn install(win: &Window, kind: usize) {
                         && unsafe { GetWindowRect(hwnd as _, &mut outer) } != 0
                     {
                         let info = unsafe { &mut *(lp as *mut MINMAXINFO) };
-                        let min_w = if wide {
+                        let min_w = if wide && discount > 0. {
+                            forms::WIDTH
+                        } else if wide {
                             600.
                         } else {
                             navigation::HOME - discount
@@ -414,7 +431,10 @@ fn install(win: &Window, kind: usize) {
                         if mac {
                             (124.0..190.).contains(&x) || (312.0..width - 40.).contains(&x)
                         } else {
-                            (70.0..136.).contains(&x) || (258.0..width - 76.).contains(&x)
+                            let gap = touch::close_gap();
+                            (70.0..136.).contains(&x)
+                                || (258.0..width - 76. - gap).contains(&x)
+                                || (width - 40. - gap..width - 40.).contains(&x)
                         }
                     } else if mac {
                         x >= 64.

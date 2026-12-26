@@ -145,13 +145,16 @@ pub fn root(w: &mut Window, cx: &mut App, floating: bool) -> Rgba {
     // low-opacity fill over a tinted root would give the cards dark edges.
     // DWM tints Mica itself. Only GPUI blur needs a contrast-preserving wash.
     let mut fill = rgb(BG);
-    fill.a = wash(mode, style.dark);
+    fill.a = wash(mode, style.dark, w.is_window_active());
     fill
 }
 
-fn wash(mode: Mode, dark: bool) -> f32 {
+// DWM turns Mica solid by itself when a window loses the focus. The GPUI blur
+// never changes, so do for it what WinUI does for its acrylic surfaces.
+fn wash(mode: Mode, dark: bool, active: bool) -> f32 {
     match mode {
         Mode::Solid => 1.,
+        Mode::Acrylic if !active => 1.,
         Mode::Acrylic if dark => 0.95,
         Mode::Acrylic => 0.925,
         Mode::Mica | Mode::Tabbed => 0.,
@@ -199,9 +202,12 @@ mod tests {
             assert_eq!(style(json!({"backdrop":name})).for_window(true).mode, mode);
         }
         for dark in [false, true] {
-            assert_eq!(wash(Mode::Solid, dark), 1.);
-            assert_eq!(wash(Mode::Mica, dark), 0.);
-            assert!((0.9..0.98).contains(&wash(Mode::Acrylic, dark)));
+            for active in [false, true] {
+                assert_eq!(wash(Mode::Solid, dark, active), 1.);
+                assert_eq!(wash(Mode::Mica, dark, active), 0.);
+            }
+            assert!((0.9..0.98).contains(&wash(Mode::Acrylic, dark, true)));
+            assert_eq!(wash(Mode::Acrylic, dark, false), 1.);
         }
     }
     #[test]

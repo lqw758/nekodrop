@@ -120,6 +120,16 @@ fn install_button(cx: &App, x: f32, y: f32, width: f32, height: f32) -> Div {
         .child(strong(label(title, 12., ON_ACCENT)))
 }
 
+/// Settings page that holds a built-in module's options, if it has any.
+fn settings_tab(module: &str) -> Option<usize> {
+    match module {
+        "themes" | "dragfloat" | "finder" => Some(0),
+        "appleidplus" => Some(2),
+        "quickshare" | "huaweishare" | "xiaomi" | "localsend" | "mta" | "mtav1" | "relay" => Some(3),
+        _ => None,
+    }
+}
+
 fn official() -> &'static [Value] {
     static M: std::sync::OnceLock<Vec<Value>> = std::sync::OnceLock::new();
     macro_rules! load {($($m:literal),*)=>{vec![$(serde_json::from_str(include_str!(concat!("../../../../app/client/modules/",$m,"/plugin.json"))).expect($m)),*]}}
@@ -297,13 +307,28 @@ impl Ui {
             let desc = L::t(text(v, "description").trim_start_matches('@'));
             let on = want.contains(&id);
             let changed = orig.contains(&id) != on;
-            let heading=strong(txt(32.,y+22.,388.,title,13.,INK));
-            let (body, lines) = card_text(cx, y + 36., 388., desc, 12.);
+            let page = settings_tab(&id).filter(|_| on && !changed);
+            let settings = L::t("set.heading");
+            let settings_w = (pages::measure_text(cx, &settings, 12., FontWeight::NORMAL) + 20.).max(56.);
+            let room = if page.is_some() { 388. - settings_w - 8. } else { 388. };
+            let heading=strong(txt(32.,y+22.,room,title,13.,INK));
+            let (body, lines) = card_text(cx, y + 36., room, desc, 12.);
             let h = forms::grid(48. + lines.max(17.));
             d = d
                 .child(panel(16., y, 520., h, 8., CARD).when(changed,|d|d.border_color(rgb(TEAL))))
                 .child(heading)
                 .child(body)
+                .when_some(page, |d, tab| d.child(click(
+                    button(432. - settings_w, y + h/2. - 16., settings_w, 32., settings, false),
+                    2150 + i,
+                    cx,
+                    move |s, w, cx| match s.nav.parent.clone() {
+                        Some(parent) => w.defer(cx, move |w, cx| {
+                            let _ = parent.update(cx, |ui, cx| ui.navigate(Some(tab), w, cx));
+                        }),
+                        None => s.select_tab(tab, cx),
+                    },
+                )))
                 .child(click(
                     if !changed && !on {
                         install_button(cx, 440., y + h/2. - 16., 80., 32.)

@@ -6,7 +6,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     sync::Arc,
 };
-pub const FIRST: usize = 11;
+pub const FIRST: usize = 12;
 #[derive(Clone, Default)]
 pub struct Registry {
     slots: BTreeMap<usize, Arc<Page>>,

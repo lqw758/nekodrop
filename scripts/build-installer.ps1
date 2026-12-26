@@ -142,6 +142,9 @@ if ($LASTEXITCODE -ne 0) { throw "context menu DLL build failed ($LASTEXITCODE)"
 Copy-Item "$shellBuild\nekodrop-shell.dll" $stage
 Copy-Item "$repo\installer\sparse\AppxManifest.xml" "$shellBuild\pkg\"
 Copy-Item "$repo\app\assets\logo150.png" "$shellBuild\pkg\Assets\logo.png"
+# Windows resolves the manifest's images against the external location (the install folder).
+New-Item -ItemType Directory -Force "$stage\Assets" | Out-Null
+Copy-Item "$repo\app\assets\logo150.png" "$stage\Assets\logo.png"
 $makeAppx = Join-Path (Split-Path $tools.SignTool) 'makeappx.exe'
 New-Item -ItemType Directory -Force "$stage\shell" | Out-Null
 & $makeAppx pack /o /nv /d "$shellBuild\pkg" /p "$stage\shell\nekodrop-shell.msix" | Out-Null
