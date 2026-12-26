@@ -605,6 +605,66 @@ impl Ui {
             .child(click(button(414.,60.+hint_h,106.,28.,match L::code() {"zh"=>"开发文档","zh-Hant"=>"開發文件","ja"=>"開発ガイド","ko"=>"개발 문서","es"=>"Guía de API","fr"=>"Guide API","ru"=>"API плагинов","uk"=>"API плагінів","th"=>"เอกสารนักพัฒนา",_=>"Developer docs"},false),
                128810,cx,|_,_,cx|cx.open_url("https://github.com/zheznanohana/nekodrop-store/blob/main/DEVELOPERS.md")));
         let mut y = 16. + header_h + 10.;
+        let sources = strings(&self.prefs.installed["sources"]);
+        d = d
+            .child(panel(
+                16.,
+                y,
+                520.,
+                106. + sources.len() as f32 * 35.,
+                8.,
+                CARD,
+            ))
+            .child(strong(txt(
+                31.,
+                y + 22.,
+                400.,
+                format!("{} · zheznanohana/nekodrop-store", L::t("store.source.title")),
+                13.,
+                INK,
+            )));
+        y += 44.;
+        for (i, repo) in sources.iter().enumerate() {
+            let mut next = sources.clone();
+            next.remove(i);
+            d = d
+                .child(txt(31., y + 14., 380., repo.clone(), 12., INK))
+                .child(click(
+                    button(460., y, 60., 27., L::t("store.source.remove"), false),
+                    60000 + i,
+                    cx,
+                    move |s, _, cx| s.perform("save", json!({"StoreSources":next}), cx),
+                ));
+            y += 35.;
+        }
+        if let Some(field) = &self.prefs.shop.source {
+            d = d
+                .child(at(31., y, 391., 35.).child(field.clone()))
+                .child(click(
+                    button(430., y, 91., 35., L::t("store.source.add"), false),
+                    2252,
+                    cx,
+                    |s, _, cx| {
+                        let Some(field) = &s.prefs.shop.source else {
+                            return;
+                        };
+                        let Some(repo) = StoreCatalog::normalize_repo(&field.read(cx).text) else {
+                            s.prefs.message = L::t("store.source.bad");
+                            return;
+                        };
+                        let mut next = strings(&s.prefs.installed["sources"]);
+                        if repo.eq_ignore_ascii_case(StoreCatalog::OFFICIAL_REPO)
+                            || next.iter().any(|v| v.eq_ignore_ascii_case(&repo))
+                        {
+                            s.prefs.message = L::t("store.source.exists");
+                            return;
+                        }
+                        next.push(repo);
+                        s.perform("save", json!({"StoreSources":next}), cx)
+                    },
+                ));
+        }
+        y += 73.;
         let packs = items(&self.prefs.installed["experiments"]);
         let online = items(&self.prefs.shop.catalog["experiments"]);
         let has_packs = !packs.is_empty() || !online.is_empty();
@@ -789,66 +849,6 @@ impl Ui {
             d = d.child(txt(31., y + 14., 475., L::t(key), 13., SUB));
             y += 42.;
         }
-        let sources = strings(&self.prefs.installed["sources"]);
-        d = d
-            .child(panel(
-                16.,
-                y,
-                520.,
-                106. + sources.len() as f32 * 35.,
-                8.,
-                CARD,
-            ))
-            .child(strong(txt(
-                31.,
-                y + 22.,
-                400.,
-                format!("{} · zheznanohana/nekodrop-store", L::t("store.source.title")),
-                13.,
-                INK,
-            )));
-        y += 44.;
-        for (i, repo) in sources.iter().enumerate() {
-            let mut next = sources.clone();
-            next.remove(i);
-            d = d
-                .child(txt(31., y + 14., 380., repo.clone(), 12., INK))
-                .child(click(
-                    button(460., y, 60., 27., L::t("store.source.remove"), false),
-                    60000 + i,
-                    cx,
-                    move |s, _, cx| s.perform("save", json!({"StoreSources":next}), cx),
-                ));
-            y += 35.;
-        }
-        if let Some(field) = &self.prefs.shop.source {
-            d = d
-                .child(at(31., y, 391., 35.).child(field.clone()))
-                .child(click(
-                    button(430., y, 91., 35., L::t("store.source.add"), false),
-                    2252,
-                    cx,
-                    |s, _, cx| {
-                        let Some(field) = &s.prefs.shop.source else {
-                            return;
-                        };
-                        let Some(repo) = StoreCatalog::normalize_repo(&field.read(cx).text) else {
-                            s.prefs.message = L::t("store.source.bad");
-                            return;
-                        };
-                        let mut next = strings(&s.prefs.installed["sources"]);
-                        if repo.eq_ignore_ascii_case(StoreCatalog::OFFICIAL_REPO)
-                            || next.iter().any(|v| v.eq_ignore_ascii_case(&repo))
-                        {
-                            s.prefs.message = L::t("store.source.exists");
-                            return;
-                        }
-                        next.push(repo);
-                        s.perform("save", json!({"StoreSources":next}), cx)
-                    },
-                ));
-        }
-        y += 73.;
         d.h(px(y + 15.))
     }
 }
