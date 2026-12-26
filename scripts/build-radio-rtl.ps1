@@ -130,8 +130,6 @@ $build = Join-Path $repo 'build\rtlradio'
   "-DCMAKE_TOOLCHAIN_FILE=$vcpkgRoot\scripts\buildsystems\vcpkg.cmake" `
   "-DVCPKG_MANIFEST_DIR=$winawdl\deps" `
   -DVCPKG_TARGET_TRIPLET=x64-windows-static `
-  -DVCPKG_MANIFEST_INSTALL=OFF `
-  "-DPKG_CONFIG_EXECUTABLE=$repo\build\rtlradio\vcpkg_installed\vcpkg\blds\pkgconf\x64-windows-static-rel\pkgconf.exe" `
   -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
 if ($LASTEXITCODE -ne 0) { throw "cmake configure failed ($LASTEXITCODE)" }
 
